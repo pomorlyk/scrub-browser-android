@@ -15,6 +15,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,7 +24,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +38,8 @@ import androidx.core.view.WindowInsetsCompat
 import com.pomorlyk.scrubbrowser.browser.BrowserScreen
 import com.pomorlyk.scrubbrowser.data.SettingsStore
 import com.pomorlyk.scrubbrowser.data.SniffedVideo
+import com.pomorlyk.scrubbrowser.data.SpaceId
+import com.pomorlyk.scrubbrowser.data.ThemeMode
 import com.pomorlyk.scrubbrowser.player.PlayerScreen
 import java.lang.ref.WeakReference
 
@@ -52,6 +57,22 @@ private val ScrubDarkColorScheme = darkColorScheme(
     surfaceVariant = Color(0xFF1E212D),
     onSurfaceVariant = Color(0xFF94A3B8),
     outline = Color(0xFF2D3142)
+)
+
+private val ScrubLightColorScheme = lightColorScheme(
+    primary = Color(0xFF0284C7),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE0F2FE),
+    onPrimaryContainer = Color(0xFF0C4A6E),
+    secondary = Color(0xFF4F46E5),
+    onSecondary = Color(0xFFFFFFFF),
+    background = Color(0xFFF8FAFC),
+    onBackground = Color(0xFF0F172A),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF0F172A),
+    surfaceVariant = Color(0xFFE2E8F0),
+    onSurfaceVariant = Color(0xFF475569),
+    outline = Color(0xFFCBD5E1)
 )
 
 class MainActivity : ComponentActivity() {
@@ -73,9 +94,25 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            MaterialTheme(colorScheme = ScrubDarkColorScheme) {
+            val appSettings by settingsStore.settings.collectAsState()
+            val systemDark = isSystemInDarkTheme()
+            val useDarkTheme = when (appSettings.themeMode) {
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+                ThemeMode.SYSTEM -> systemDark
+            }
+            val colorScheme = if (useDarkTheme) ScrubDarkColorScheme else ScrubLightColorScheme
+            val isPlayingNative = activeVideo != null
+
+            LaunchedEffect(useDarkTheme, isPlayingNative) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                val lightBars = !useDarkTheme && !isPlayingNative
+                controller.isAppearanceLightStatusBars = lightBars
+                controller.isAppearanceLightNavigationBars = lightBars
+            }
+
+            MaterialTheme(colorScheme = colorScheme) {
                 val pausedWebViews = remember { mutableListOf<Pair<WeakReference<WebView>, Int>>() }
-                val isPlayingNative = activeVideo != null
 
                 LaunchedEffect(isPlayingNative) {
                     if (isPlayingNative) {
@@ -102,7 +139,7 @@ class MainActivity : ComponentActivity() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFF0D0E12))
+                        .background(MaterialTheme.colorScheme.background)
                 ) {
                     // Keep BrowserScreen alive in composition so multi-tab WebViews persist across playback.
                     Box(
@@ -136,6 +173,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (settingsStore.activeSpace.value == SpaceId.HIDDEN &&
+            settingsStore.settings.value.hiddenAutoLockOnBackground &&
+            activeVideo == null
+        ) {
+            settingsStore.switchSpace(SpaceId.NORMAL)
         }
     }
 

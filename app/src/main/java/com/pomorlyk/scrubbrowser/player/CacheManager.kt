@@ -36,9 +36,10 @@ import okhttp3.Request
 import java.io.File
 import java.io.InterruptedIOException
 import java.net.URI
-import java.util.Collections
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
 object CacheManager {
@@ -376,6 +377,69 @@ object HlsPlaylistParser {
     }
 }
 
+/**
+ * Pure JVM 3-phase smart prefetch order builder for long videos (HLS segments or MP4 chunks):
+ * - Phase 0 (Coarse Timeline Anchors): `anchorCount` evenly-spaced indices spanning `0..totalItems-1`.
+ * - Phase 1 (Dynamic Rolling Window): `[priorityIndex - 6 .. priorityIndex + 45]` around the user
+ *   (prioritizing `priorityIndex` forward first, then immediate backward neighbors).
+ * - Phase 2 (Full-Video Fill): all remaining indices from `windowEnd + 1` forward, wrapping around to `0`.
+ *
+ * Guarantees exact length `totalItems` with zero duplicates.
+ */
+fun buildSmartPrefetchOrder(
+    totalItems: Int,
+    priorityIndex: Int,
+    anchorCount: Int = 16
+): List<Int> {
+    if (totalItems <= 0) return emptyList()
+    if (totalItems == 1) return listOf(0)
+
+    val safePriority = priorityIndex.coerceIn(0, totalItems - 1)
+    val result = ArrayList<Int>(totalItems)
+    val seen = BooleanArray(totalItems)
+
+    fun addUnique(index: Int) {
+        if (index in 0 until totalItems && !seen[index]) {
+            seen[index] = true
+            result.add(index)
+        }
+    }
+
+    // Phase 0: Coarse timeline anchors evenly distributed across 0%..100%
+    val effectiveAnchors = anchorCount.coerceIn(0, totalItems)
+    if (effectiveAnchors == 1) {
+        addUnique(0)
+    } else if (effectiveAnchors > 1) {
+        val last = totalItems - 1
+        for (k in 0 until effectiveAnchors) {
+            val idx = ((k.toDouble() * last.toDouble()) / (effectiveAnchors - 1).toDouble())
+                .roundToInt()
+                .coerceIn(0, last)
+            addUnique(idx)
+        }
+    }
+
+    // Phase 1: Dynamic rolling window around user [priorityIndex - 6 .. priorityIndex + 45]
+    val windowStart = (safePriority - 6).coerceAtLeast(0)
+    val windowEnd = (safePriority + 45).coerceAtMost(totalItems - 1)
+    for (i in safePriority..windowEnd) {
+        addUnique(i)
+    }
+    for (i in (safePriority - 1) downTo windowStart) {
+        addUnique(i)
+    }
+
+    // Phase 2: Full-video fill for all remaining segments/chunks
+    for (i in (windowEnd + 1) until totalItems) {
+        addUnique(i)
+    }
+    for (i in 0 until windowStart) {
+        addUnique(i)
+    }
+
+    return result
+}
+
 @OptIn(UnstableApi::class)
 class AggressivePrefetchManager(
     context: Context,
@@ -385,6 +449,10 @@ class AggressivePrefetchManager(
         private const val WORKER_COUNT = 4
         private const val MP4_CHUNK_BYTES = 2L * 1024L * 1024L // 2 MB chunks
         private const val COPY_BUFFER_BYTES = 64 * 1024
+        private const val LONG_HLS_SEGMENT_THRESHOLD = 30
+        private const val LONG_MP4_BYTES_THRESHOLD = 40L * 1024L * 1024L // 40 MB
+        private const val COARSE_ANCHOR_COUNT = 16
+        private const val RECENTER_JUMP_THRESHOLD = 0.05f
     }
 
     private val appContext = context.applicationContext
@@ -401,11 +469,25 @@ class AggressivePrefetchManager(
     @Volatile
     private var priorityFraction: Float = 0f
 
+    @Volatile
+    private var lastRecenterFraction: Float = -1f
+
     private var activeJob: Job? = null
-    private val activeWriters = Collections.synchronizedSet(mutableSetOf<CacheWriter>())
+    private val activeWritersLock = Any()
+    private val activeWriters = LinkedHashMap<CacheWriter, Int>()
+    private val recenterEpoch = AtomicInteger(0)
 
     fun setPriorityPosition(fraction: Float) {
-        priorityFraction = fraction.coerceIn(0f, 1f)
+        val clamped = fraction.coerceIn(0f, 1f)
+        priorityFraction = clamped
+        val prev = lastRecenterFraction
+        if (prev < 0f || abs(clamped - prev) > RECENTER_JUMP_THRESHOLD) {
+            lastRecenterFraction = clamped
+            recenterEpoch.incrementAndGet()
+            if (!scrubPaused.value && prev >= 0f) {
+                cancelStaleWritersOutsideWindow(clamped)
+            }
+        }
     }
 
     fun pauseForActiveScrub(paused: Boolean) {
@@ -455,6 +537,7 @@ class AggressivePrefetchManager(
 
         _prefetchProgress.value = 0f
         _isPrefetching.value = true
+        lastRecenterFraction = priorityFraction
 
         activeJob = scope.launch {
             try {
@@ -485,13 +568,36 @@ class AggressivePrefetchManager(
         scope.cancel()
     }
 
+    @Volatile
+    private var currentTotalItems: Int = 0
+
     private fun cancelActiveWriters() {
-        val snapshot = synchronized(activeWriters) { activeWriters.toList() }
+        val snapshot = synchronized(activeWritersLock) { activeWriters.keys.toList() }
         for (writer in snapshot) {
             try {
                 writer.cancel()
             } catch (_: Throwable) {
                 // Ignore writer cancellation races
+            }
+        }
+    }
+
+    private fun cancelStaleWritersOutsideWindow(newFraction: Float) {
+        val total = currentTotalItems
+        if (total <= 1) return
+        val newPriorityIdx = (newFraction * total).toInt().coerceIn(0, total - 1)
+        val winStart = (newPriorityIdx - 6).coerceAtLeast(0)
+        val winEnd = (newPriorityIdx + 45).coerceAtMost(total - 1)
+        val stale = synchronized(activeWritersLock) {
+            activeWriters.entries
+                .filter { (_, idx) -> idx >= 0 && idx !in winStart..winEnd }
+                .map { it.key }
+        }
+        for (writer in stale) {
+            try {
+                writer.cancel()
+            } catch (_: Throwable) {
+                // Ignore cancellation race
             }
         }
     }
@@ -580,23 +686,27 @@ class AggressivePrefetchManager(
         }
 
         val media = parsed as? HlsPlaylistResult.Media ?: return
-        val specs = mutableListOf<DataSpec>()
-
-        for (initUrl in media.initSegmentUrls) {
-            specs += DataSpec.Builder().setUri(initUrl).build()
-        }
-        for (seg in media.segments) {
+        val initSpecs = media.initSegmentUrls.map { DataSpec.Builder().setUri(it).build() }
+        val mediaSpecs = media.segments.map { seg ->
             val builder = DataSpec.Builder().setUri(seg.url)
             val rangeLen = seg.byteRangeLength
             val rangeOff = seg.byteRangeOffset
             if (rangeLen != null && rangeOff != null) {
                 builder.setPosition(rangeOff).setLength(rangeLen)
             }
-            specs += builder.build()
+            builder.build()
         }
 
-        if (specs.isEmpty()) return
-        runPriorityPrefetchPool(specs, video.headers, maxCacheMb)
+        if (initSpecs.isEmpty() && mediaSpecs.isEmpty()) return
+
+        val anchorCount = if (mediaSpecs.size > LONG_HLS_SEGMENT_THRESHOLD) COARSE_ANCHOR_COUNT else 0
+        runSmartPrefetchPool(
+            initSpecs = initSpecs,
+            mediaSpecs = mediaSpecs,
+            headers = video.headers,
+            maxCacheMb = maxCacheMb,
+            anchorCount = anchorCount
+        )
     }
 
     private suspend fun prefetchProgressive(video: SniffedVideo, maxCacheMb: Int) {
@@ -604,9 +714,14 @@ class AggressivePrefetchManager(
         val maxAllowedBytes = (maxCacheMb.toLong() * 1024L * 1024L * 85L) / 100L
 
         if (totalBytes <= 0L) {
-            // Unknown content length: single streaming CacheWriter spec
             val spec = DataSpec.Builder().setUri(video.url).build()
-            runPriorityPrefetchPool(listOf(spec), video.headers, maxCacheMb)
+            runSmartPrefetchPool(
+                initSpecs = emptyList(),
+                mediaSpecs = listOf(spec),
+                headers = video.headers,
+                maxCacheMb = maxCacheMb,
+                anchorCount = 0
+            )
             return
         }
 
@@ -624,25 +739,66 @@ class AggressivePrefetchManager(
         }
 
         if (specs.isEmpty()) return
-        runPriorityPrefetchPool(specs, video.headers, maxCacheMb)
+        val anchorCount = if (totalBytes > LONG_MP4_BYTES_THRESHOLD && specs.size > 1) {
+            COARSE_ANCHOR_COUNT
+        } else {
+            0
+        }
+        runSmartPrefetchPool(
+            initSpecs = emptyList(),
+            mediaSpecs = specs,
+            headers = video.headers,
+            maxCacheMb = maxCacheMb,
+            anchorCount = anchorCount
+        )
     }
 
-    private suspend fun runPriorityPrefetchPool(
-        specs: List<DataSpec>,
+    private suspend fun runSmartPrefetchPool(
+        initSpecs: List<DataSpec>,
+        mediaSpecs: List<DataSpec>,
         headers: Map<String, String>,
-        maxCacheMb: Int
+        maxCacheMb: Int,
+        anchorCount: Int
     ) = coroutineScope {
-        val total = specs.size
         val cache = CacheManager.getCache(appContext, maxCacheMb)
         val factory = CacheManager.buildCacheDataSourceFactory(appContext, headers, maxCacheMb)
+
+        // Phase 0a: Cache HLS init segments (#EXT-X-MAP) first so fMP4 jumps decode immediately
+        val initBuffer = ByteArray(COPY_BUFFER_BYTES)
+        for (initSpec in initSpecs) {
+            if (!isActive || !isPrefetchAllowed()) return@coroutineScope
+            if (scrubPaused.value) {
+                scrubPaused.first { !it }
+            }
+            if (isSpecFullyCached(cache, initSpec)) continue
+            val writer = CacheWriter(factory.createDataSourceForDownloading(), initSpec, initBuffer, null)
+            synchronized(activeWritersLock) { activeWriters[writer] = -1 }
+            try {
+                if (!scrubPaused.value) {
+                    writer.cache()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Best effort; proceed to media segments
+            } finally {
+                synchronized(activeWritersLock) { activeWriters.remove(writer) }
+            }
+        }
+
+        val total = mediaSpecs.size
+        currentTotalItems = total
+        if (total == 0) {
+            _prefetchProgress.value = 1f
+            return@coroutineScope
+        }
 
         // State per item: 0 = pending, 1 = in-flight, 2 = done, 3 = failed
         val itemStates = IntArray(total)
         val completedCount = AtomicInteger(0)
 
-        // Pre-mark already-cached segments/chunks for accurate immediate progress
         for (i in 0 until total) {
-            if (isSpecFullyCached(cache, specs[i])) {
+            if (isSpecFullyCached(cache, mediaSpecs[i])) {
                 itemStates[i] = 2
                 completedCount.incrementAndGet()
             }
@@ -651,20 +807,25 @@ class AggressivePrefetchManager(
         if (completedCount.get() >= total) return@coroutineScope
 
         val stateLock = Any()
+        var orderedQueue: List<Int> = emptyList()
+        var lastBuiltEpoch = -1
 
         fun pickNextIndex(): Int {
             synchronized(stateLock) {
-                val startIdx = (priorityFraction * total).toInt().coerceIn(0, total - 1)
-                for (i in startIdx until total) {
-                    if (itemStates[i] == 0) {
-                        itemStates[i] = 1
-                        return i
-                    }
+                val epoch = recenterEpoch.get()
+                if (orderedQueue.isEmpty() || epoch != lastBuiltEpoch) {
+                    val priorityIdx = (priorityFraction * total).toInt().coerceIn(0, total - 1)
+                    orderedQueue = buildSmartPrefetchOrder(
+                        totalItems = total,
+                        priorityIndex = priorityIdx,
+                        anchorCount = anchorCount
+                    )
+                    lastBuiltEpoch = epoch
                 }
-                for (i in 0 until startIdx) {
-                    if (itemStates[i] == 0) {
-                        itemStates[i] = 1
-                        return i
+                for (idx in orderedQueue) {
+                    if (itemStates[idx] == 0) {
+                        itemStates[idx] = 1
+                        return idx
                     }
                 }
                 return -1
@@ -676,7 +837,6 @@ class AggressivePrefetchManager(
             launch(Dispatchers.IO) {
                 val buffer = ByteArray(COPY_BUFFER_BYTES)
                 while (isActive) {
-                    // Yield immediately when user is actively scrubbing or network policy changes
                     if (scrubPaused.value) {
                         scrubPaused.first { !it }
                     }
@@ -684,14 +844,15 @@ class AggressivePrefetchManager(
                         break
                     }
 
+                    val epochBeforePick = recenterEpoch.get()
                     val idx = pickNextIndex()
                     if (idx < 0) break
 
-                    val spec = specs[idx]
+                    val spec = mediaSpecs[idx]
                     val dataSource = factory.createDataSourceForDownloading()
                     val writer = CacheWriter(dataSource, spec, buffer, null)
-                    activeWriters.add(writer)
-                    var interruptedByScrub = false
+                    synchronized(activeWritersLock) { activeWriters[writer] = idx }
+                    var requeueItem = false
 
                     try {
                         if (!scrubPaused.value) {
@@ -702,24 +863,23 @@ class AggressivePrefetchManager(
                             val done = completedCount.incrementAndGet()
                             _prefetchProgress.value = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
                         } else {
-                            interruptedByScrub = true
+                            requeueItem = true
                         }
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (_: InterruptedIOException) {
-                        interruptedByScrub = true
+                        requeueItem = true
                     } catch (_: Throwable) {
-                        if (scrubPaused.value) {
-                            interruptedByScrub = true
+                        if (scrubPaused.value || recenterEpoch.get() != epochBeforePick) {
+                            requeueItem = true
                         } else {
                             synchronized(stateLock) {
                                 itemStates[idx] = 3
                             }
                         }
                     } finally {
-                        activeWriters.remove(writer)
-                        if (interruptedByScrub) {
-                            // Re-queue cleanly so it resumes seamlessly after scrub ends
+                        synchronized(activeWritersLock) { activeWriters.remove(writer) }
+                        if (requeueItem) {
                             synchronized(stateLock) {
                                 if (itemStates[idx] == 1) {
                                     itemStates[idx] = 0

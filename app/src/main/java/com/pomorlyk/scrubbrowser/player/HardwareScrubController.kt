@@ -1,14 +1,20 @@
 package com.pomorlyk.scrubbrowser.player
 
+import android.media.MediaFormat
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import com.pomorlyk.scrubbrowser.data.BarPosition
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToLong
@@ -20,8 +26,8 @@ enum class GestureDecision {
 }
 
 /**
- * Pure JVM math helpers for high-tolerance horizontal scrubbing and
- * anti-clip floating progress bar positioning across foldable viewports.
+ * Pure JVM math helpers for high-tolerance horizontal scrubbing,
+ * high-velocity long-video seek coalescing, and anti-clip floating bar positioning.
  */
 object ScrubMath {
     const val DEADZONE_DP = 18f
@@ -29,6 +35,11 @@ object ScrubMath {
     const val MIN_THUMB_REF_WIDTH_DP = 320f
     const val MAX_THUMB_REF_WIDTH_DP = 480f
     const val WIDE_SCREEN_BREAKPOINT_DP = 580f
+    const val LONG_VIDEO_COALESCE_DURATION_MS = 180_000L
+    const val FAST_SCRUB_VELOCITY_MS_PER_SEC = 15_000f
+    const val ULTRA_FAST_SCRUB_VELOCITY_MS_PER_SEC = 45_000f
+    const val FAST_SCRUB_GRID_MS = 2_000L
+    const val ULTRA_FAST_SCRUB_GRID_MS = 4_000L
     private const val EDGE_MARGIN_DP = 8f
 
     /**
@@ -69,6 +80,36 @@ object ScrubMath {
         val safeSeconds = secondsPerScreen.coerceAtLeast(1)
         val rawDeltaMs = ((dxDp.toDouble() / refWidthDp.toDouble()) * safeSeconds * 1000.0).roundToLong()
         return rawDeltaMs.coerceIn(-durationMs, durationMs)
+    }
+
+    /**
+     * Quantizes high-velocity scrub targets into uncached regions of long videos (> 3 min)
+     * onto a 2000ms (or 4000ms at > 45s/s) keyframe/segment grid so ExoPlayer does not spawn
+     * dozens of competing uncached HLS .ts / range downloads.
+     * Returns exact clamped targetMs whenever slow, buffered, or short video.
+     */
+    fun coalesceFastScrubTargetMs(
+        targetMs: Long,
+        velocityMsPerSec: Float,
+        isBufferedAtTarget: Boolean,
+        durationMs: Long
+    ): Long {
+        val clamped = if (durationMs > 0L) {
+            targetMs.coerceIn(0L, durationMs)
+        } else {
+            targetMs.coerceAtLeast(0L)
+        }
+        if (isBufferedAtTarget || durationMs <= LONG_VIDEO_COALESCE_DURATION_MS || !velocityMsPerSec.isFinite()) {
+            return clamped
+        }
+        val absVel = abs(velocityMsPerSec)
+        val gridMs = when {
+            absVel > ULTRA_FAST_SCRUB_VELOCITY_MS_PER_SEC -> ULTRA_FAST_SCRUB_GRID_MS
+            absVel > FAST_SCRUB_VELOCITY_MS_PER_SEC -> FAST_SCRUB_GRID_MS
+            else -> return clamped
+        }
+        val quantized = ((clamped.toDouble() / gridMs.toDouble()).roundToLong() * gridMs)
+        return quantized.coerceIn(0L, durationMs)
     }
 
     /**
@@ -127,35 +168,42 @@ object ScrubMath {
 }
 
 /**
- * Hardware-accelerated Media3 ExoPlayer scrubbing engine.
+ * Hardware-accelerated Media3 ExoPlayer scrubbing engine (v2.0.0).
  *
- * - Never calls `player.pause()` while scrubbing (mutes audio instead) to keep hardware
- *   SurfaceView / MediaCodec pipelines warm with zero black frames.
- * - Uses continuous variable-rate playback (0.15x..8.0x) for forward slow/medium buffered
- *   screen drags to deliver native 60/120fps frames with zero seeks.
- * - Switches to hardware keyframe `SeekParameters.CLOSEST_SYNC` with single-in-flight
- *   seek coalescing for reverse drags, fast forward scrubs, and direct bar drags.
- * - Restores `SeekParameters.EXACT`, original speed/volume, and `playWhenReady` on release.
+ * - Uses `VideoFrameMetadataListener` to detect every real decoded MediaCodec output frame
+ *   immediately (50–100fps cached/local keyframe scrubbing with zero artificial delay) while
+ *   keeping a 550ms stall fallback so uncached long-video seeks are never cancelled prematurely.
+ * - Never calls `player.pause()` while scrubbing (mutes audio instead) to keep SurfaceView warm.
+ * - Uses continuous variable-rate hardware shuttle up to 16× (within 25s buffered ahead)
+ *   for both screen drags and smooth forward bar drags.
+ * - Coalesces high-velocity uncached long-video seeks onto a 2s/4s grid to prevent segment storming.
  */
 @OptIn(UnstableApi::class)
 class HardwareScrubController(
     private val player: ExoPlayer,
+    private val isTargetLocallyAvailable: (Long) -> Boolean = { false },
     private val onScrubState: (isScrubbing: Boolean, targetMs: Long, deltaMs: Long) -> Unit
 ) {
     companion object {
         private const val CONTINUOUS_MIN_ERR_MS = 50L
-        private const val CONTINUOUS_MAX_ERR_MS = 12_000L
+        private const val CONTINUOUS_MAX_ERR_MS = 25_000L
         private const val CONTINUOUS_MIN_RATE = 0.15f
-        private const val CONTINUOUS_MAX_RATE = 8.0f
+        private const val CONTINUOUS_MAX_RATE = 16.0f
         private const val HOLD_DRIFT_SPEED = 0.05f
-        private const val MAX_IN_FLIGHT_MS = 85L
+        private const val MAX_IN_FLIGHT_MS = 550L
         private const val MIN_SEEK_STEP_MS = 16L
         private const val EXACT_LANDING_THRESHOLD_MS = 120L
         private const val SPEED_UPDATE_EPSILON = 0.04f
+        private const val FRAME_MATCH_TOLERANCE_US = 15_000_000L
+        private const val MIN_STALE_FRAME_FILTER_NS = 8_000_000L
     }
 
+    @Volatile
     var isScrubbing: Boolean = false
         private set
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val frameSettledPosted = AtomicBoolean(false)
 
     private var wasPlaying: Boolean = false
     private var origSpeed: Float = 1.0f
@@ -167,21 +215,62 @@ class HardwareScrubController(
     private var lastUpdateRealtimeMs: Long = 0L
     private var smoothedFingerVelMsPerSec: Float = 0f
 
+    @Volatile
     private var inContinuousPlaybackMode: Boolean = false
     private var lastAppliedSpeed: Float = 1.0f
 
+    @Volatile
     private var seekInFlight: Boolean = false
+
+    @Volatile
+    private var seekDiscontinuitySeen: Boolean = false
+
+    @Volatile
+    private var inFlightTargetUs: Long = C.TIME_UNSET
+
+    @Volatile
+    private var seekDispatchedElapsedNs: Long = 0L
+
     private var pendingSeekTargetMs: Long = C.TIME_UNSET
     private var lastSeekDispatchedMs: Long = C.TIME_UNSET
     private var lastSeekDispatchRealtimeMs: Long = 0L
 
+    private val frameSettledRunnable = Runnable {
+        frameSettledPosted.set(false)
+        onSeekFrameSettled()
+    }
+
+    private val videoFrameMetadataListener = VideoFrameMetadataListener {
+            presentationTimeUs: Long,
+            _: Long,
+            _: Format,
+            _: MediaFormat? ->
+        if (!isScrubbing || inContinuousPlaybackMode || !seekInFlight) return@VideoFrameMetadataListener
+
+        val targetUs = inFlightTargetUs
+        val elapsedNs = SystemClock.elapsedRealtimeNanos() - seekDispatchedElapsedNs
+        val isExpectedPostSeekFrame = seekDiscontinuitySeen ||
+            (targetUs != C.TIME_UNSET && abs(presentationTimeUs - targetUs) <= FRAME_MATCH_TOLERANCE_US) ||
+            elapsedNs >= MIN_STALE_FRAME_FILTER_NS
+
+        if (isExpectedPostSeekFrame && frameSettledPosted.compareAndSet(false, true)) {
+            mainHandler.post(frameSettledRunnable)
+        }
+    }
+
     private val playerListener = object : Player.Listener {
-        override fun onRenderedFirstFrame() {
-            onSeekFrameSettled()
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            if (isScrubbing && seekInFlight && reason == Player.DISCONTINUITY_REASON_SEEK) {
+                seekDiscontinuitySeen = true
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_READY) {
+            if (playbackState == Player.STATE_READY && isScrubbing && seekInFlight && seekDiscontinuitySeen) {
                 onSeekFrameSettled()
             }
         }
@@ -189,6 +278,7 @@ class HardwareScrubController(
 
     init {
         player.addListener(playerListener)
+        player.setVideoFrameMetadataListener(videoFrameMetadataListener)
     }
 
     fun beginScrub(initialMs: Long? = null) {
@@ -211,9 +301,12 @@ class HardwareScrubController(
 
         inContinuousPlaybackMode = false
         seekInFlight = false
+        seekDiscontinuitySeen = false
+        inFlightTargetUs = C.TIME_UNSET
         pendingSeekTargetMs = C.TIME_UNSET
         lastSeekDispatchedMs = C.TIME_UNSET
         lastSeekDispatchRealtimeMs = 0L
+        frameSettledPosted.set(false)
         isScrubbing = true
 
         // Mute audio while scrubbing; never pause so hardware MediaCodec stays warm
@@ -244,9 +337,14 @@ class HardwareScrubController(
         val errMs = clampedTarget - actualPos
         val bufferedPos = player.bufferedPosition
         val isBufferedAhead = bufferedPos >= clampedTarget + 400L ||
-            (durationMs > 0L && bufferedPos >= durationMs - 500L)
+            (durationMs > 0L && bufferedPos >= durationMs - 500L) ||
+            isTargetLocallyAvailable(clampedTarget)
 
-        val canUseContinuousPlayback = !isBarDirectDrag &&
+        // Allow continuous 0.15x..16x hardware playback for BOTH screen drags and smooth forward bar drags
+        val isSmoothBarForwardDrag = !isBarDirectDrag ||
+            (smoothedFingerVelMsPerSec >= 0f && abs(errMs) <= CONTINUOUS_MAX_ERR_MS)
+
+        val canUseContinuousPlayback = isSmoothBarForwardDrag &&
             wasPlaying &&
             player.playbackState == Player.STATE_READY &&
             errMs in CONTINUOUS_MIN_ERR_MS..CONTINUOUS_MAX_ERR_MS &&
@@ -255,10 +353,12 @@ class HardwareScrubController(
         if (canUseContinuousPlayback) {
             inContinuousPlaybackMode = true
             seekInFlight = false
+            seekDiscontinuitySeen = false
+            inFlightTargetUs = C.TIME_UNSET
             pendingSeekTargetMs = C.TIME_UNSET
 
-            val catchupRate = errMs.toFloat() / 260f
-            val feedForwardRate = (smoothedFingerVelMsPerSec / 1000f).coerceAtLeast(0f) * 0.45f
+            val catchupRate = errMs.toFloat() / 240f
+            val feedForwardRate = (smoothedFingerVelMsPerSec / 1000f).coerceAtLeast(0f) * 0.55f
             val desiredRate = (catchupRate + feedForwardRate)
                 .coerceIn(CONTINUOUS_MIN_RATE, CONTINUOUS_MAX_RATE)
 
@@ -270,20 +370,28 @@ class HardwareScrubController(
         }
 
         // Smooth micro-hold when finger momentarily pauses during continuous forward drag
-        if (!isBarDirectDrag && wasPlaying && inContinuousPlaybackMode && errMs in -40L until CONTINUOUS_MIN_ERR_MS) {
+        if (wasPlaying && inContinuousPlaybackMode && errMs in -40L until CONTINUOUS_MIN_ERR_MS) {
             applyPlaybackSpeedIfChanged(CONTINUOUS_MIN_RATE)
             return
         }
 
-        // Fast-forward / reverse / direct bar drag: hardware I-frame coalesced fast-seek
+        // Fast-forward / reverse / direct jump: hardware I-frame coalesced fast-seek
         inContinuousPlaybackMode = false
         player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         if (wasPlaying) {
-            // Keep decoder pipeline active at minimal crawl to prevent forward drift during backward seeks
             applyPlaybackSpeedIfChanged(HOLD_DRIFT_SPEED)
         }
 
-        dispatchCoalescedSeek(clampedTarget, now)
+        val isBufferedAtTarget = (clampedTarget in actualPos..bufferedPos) ||
+            isTargetLocallyAvailable(clampedTarget)
+        val coalescedSeekTargetMs = ScrubMath.coalesceFastScrubTargetMs(
+            targetMs = clampedTarget,
+            velocityMsPerSec = smoothedFingerVelMsPerSec,
+            isBufferedAtTarget = isBufferedAtTarget,
+            durationMs = durationMs
+        )
+
+        dispatchCoalescedSeek(coalescedSeekTargetMs, now)
     }
 
     fun endScrub() {
@@ -293,8 +401,12 @@ class HardwareScrubController(
         isScrubbing = false
         inContinuousPlaybackMode = false
         seekInFlight = false
+        seekDiscontinuitySeen = false
+        inFlightTargetUs = C.TIME_UNSET
         pendingSeekTargetMs = C.TIME_UNSET
         lastSeekDispatchedMs = C.TIME_UNSET
+        frameSettledPosted.set(false)
+        mainHandler.removeCallbacks(frameSettledRunnable)
 
         player.setSeekParameters(SeekParameters.EXACT)
         if (abs(player.currentPosition - finalTargetMs) > EXACT_LANDING_THRESHOLD_MS) {
@@ -310,13 +422,17 @@ class HardwareScrubController(
     }
 
     fun release() {
+        mainHandler.removeCallbacksAndMessages(null)
+        frameSettledPosted.set(false)
         if (isScrubbing) {
             isScrubbing = false
+            seekInFlight = false
             player.setSeekParameters(SeekParameters.EXACT)
             player.setPlaybackSpeed(origSpeed)
             player.volume = origVolume
             player.playWhenReady = wasPlaying
         }
+        player.clearVideoFrameMetadataListener(videoFrameMetadataListener)
         player.removeListener(playerListener)
     }
 
@@ -335,6 +451,9 @@ class HardwareScrubController(
 
     private fun executeFastSeek(targetMs: Long, nowMs: Long) {
         seekInFlight = true
+        seekDiscontinuitySeen = false
+        inFlightTargetUs = targetMs * 1000L
+        seekDispatchedElapsedNs = SystemClock.elapsedRealtimeNanos()
         pendingSeekTargetMs = C.TIME_UNSET
         lastSeekDispatchedMs = targetMs
         lastSeekDispatchRealtimeMs = nowMs
@@ -344,6 +463,7 @@ class HardwareScrubController(
     private fun onSeekFrameSettled() {
         if (!isScrubbing || inContinuousPlaybackMode) return
         seekInFlight = false
+        seekDiscontinuitySeen = false
         val pending = pendingSeekTargetMs
         if (pending != C.TIME_UNSET) {
             pendingSeekTargetMs = C.TIME_UNSET

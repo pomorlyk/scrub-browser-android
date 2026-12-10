@@ -349,11 +349,21 @@ object VideoSniffer {
     }
 
     /**
-     * Returns true if navigating to [url] should be blocked because it uses a non-http(s)
-     * external-app hijack scheme (intent://, market://, baiduboxapp://, taobao://, alipays://,
-     * weixin://, tbopen://, snssdk*, etc.) or points to a shady popup/ad/drive-by hijack domain.
+     * Returns true if navigating to [url] should be blocked.
+     *
+     * Always blocks non-http(s) external-app hijack schemes (intent://, market://,
+     * baiduboxapp://, taobao://, alipays://, weixin://, tbopen://, snssdk*, etc.)
+     * and cross-site drive-by .apk downloads.
+     *
+     * When [allowHttpPopups] is false (default), also blocks shady HTTP(S) popup/ad domains.
+     * When [allowHttpPopups] is true (v2.0.0 multi-window popup tab mode), allows normal
+     * HTTP(S) redirects inside the disposable child tab so ad-return loops complete cleanly.
      */
-    fun isBlockedPopupOrHijack(url: String, currentHost: String?): Boolean {
+    fun isBlockedPopupOrHijack(
+        url: String,
+        currentHost: String?,
+        allowHttpPopups: Boolean = false
+    ): Boolean {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return true
 
@@ -375,20 +385,24 @@ object VideoSniffer {
         val host = parsed.host
         if (host.isEmpty()) return true
 
+        val normalizedCurrent = currentHost?.trim()?.lowercase(Locale.US)?.removePrefix("www.").orEmpty()
+        val isCrossSite = normalizedCurrent.isNotEmpty() && !isSameSite(host, normalizedCurrent)
+
+        // Always block drive-by APK downloads triggered by fake play buttons
+        val ext = extractExtension(stripMatrixParams(parsed.path).substringAfterLast('/'))
+        if (ext == "apk" && (isCrossSite || normalizedCurrent.isEmpty())) {
+            return true
+        }
+
+        if (allowHttpPopups) {
+            return false
+        }
+
         if (isShadyAdDomain(host)) {
             return true
         }
 
-        val normalizedCurrent = currentHost?.trim()?.lowercase(Locale.US)?.removePrefix("www.").orEmpty()
-        val isCrossSite = normalizedCurrent.isNotEmpty() && !isSameSite(host, normalizedCurrent)
-
-        // Block cross-site drive-by APK downloads triggered by fake play buttons
-        val ext = extractExtension(stripMatrixParams(parsed.path).substringAfterLast('/'))
-        if (isCrossSite && ext == "apk") {
-            return true
-        }
-
-        // Block cross-site ad/popup redirect paths
+        // Block cross-site ad/popup redirect paths when popups are disallowed
         if (isCrossSite && AD_PATH_MARKERS.any { parsed.path.contains(it) }) {
             return true
         }
@@ -397,13 +411,35 @@ object VideoSniffer {
     }
 
     /**
+     * Returns true if [input] looks like a direct URL, domain, localhost, or IPv4 address
+     * rather than a search query.
+     */
+    fun looksLikeUrl(input: String): Boolean {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
+
+        val lower = trimmed.lowercase(Locale.US)
+        if (lower == "about:blank" || lower.startsWith("http://") || lower.startsWith("https://")) {
+            return true
+        }
+
+        val authority = trimmed.substringBefore('/').substringBefore('?').substringBefore('#')
+        val hostPart = authority.substringBefore(':').lowercase(Locale.US)
+        val portPart = authority.substringAfter(':', "")
+        val validPort = portPart.isEmpty() || (portPart.all { it.isDigit() } && portPart.toIntOrNull() in 1..65535)
+        if (!validPort) return false
+
+        return hostPart == "localhost" || IPV4_REGEX.matches(hostPart) || DOMAIN_HOST_REGEX.matches(hostPart)
+    }
+
+    /**
      * Normalizes user address-bar input:
      * - Trims whitespace
      * - Preserves existing http(s) URLs
      * - Prepends https:// (or http:// for localhost / raw IPv4) if input looks like a domain/URL
-     * - Otherwise constructs a clean Bing search URL
+     * - Otherwise constructs a clean search URL (using [searchTemplate] if provided, else Bing)
      */
-    fun normalizeInputUrl(input: String): String {
+    fun normalizeInputUrl(input: String, searchTemplate: String? = null): String {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return ""
 
@@ -430,6 +466,14 @@ object VideoSniffer {
         }
 
         val encoded = URLEncoder.encode(trimmed, "UTF-8")
+        val template = searchTemplate?.trim().orEmpty()
+        if (template.isNotEmpty()) {
+            return if (template.contains("%s")) {
+                template.replace("%s", encoded)
+            } else {
+                "$template$encoded"
+            }
+        }
         return "$SEARCH_BASE_URL$encoded"
     }
 

@@ -270,4 +270,153 @@ class HardwareScrubMathTest {
         assertEquals("CustomUA/1.0", sanitized["User-Agent"])
         assertEquals(3, sanitized.size)
     }
+
+    // -------------------------------------------------------------------------
+    // ScrubMath.coalesceFastScrubTargetMs — v2.0.0 long-video seek coalescing
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun coalesceFastScrubTargetMs_returnsExactWhenSlowBufferedOrShortVideo() {
+        val longDuration = 7_200_000L // 2 hours
+        val shortDuration = 120_000L  // 2 min (<= 180s)
+
+        // Slow drag in uncached region of long video -> exact target
+        assertEquals(
+            123_456L,
+            ScrubMath.coalesceFastScrubTargetMs(123_456L, 12_000f, false, longDuration)
+        )
+        assertEquals(
+            123_456L,
+            ScrubMath.coalesceFastScrubTargetMs(123_456L, -15_000f, false, longDuration)
+        )
+
+        // Ultra-fast drag inside buffered region -> exact target
+        assertEquals(
+            123_456L,
+            ScrubMath.coalesceFastScrubTargetMs(123_456L, 90_000f, true, longDuration)
+        )
+
+        // Ultra-fast drag on short video (<= 180s) -> exact target
+        assertEquals(
+            54_321L,
+            ScrubMath.coalesceFastScrubTargetMs(54_321L, 80_000f, false, shortDuration)
+        )
+    }
+
+    @Test
+    fun coalesceFastScrubTargetMs_quantizesUncachedLongVideoTo2sAnd4sGrids() {
+        val longDuration = 5_400_000L // 90 min
+
+        // Fast (> 15s/s, <= 45s/s) forward & reverse -> 2000ms grid
+        assertEquals(
+            124_000L,
+            ScrubMath.coalesceFastScrubTargetMs(123_456L, 25_000f, false, longDuration)
+        )
+        assertEquals(
+            122_000L,
+            ScrubMath.coalesceFastScrubTargetMs(122_400L, -30_000f, false, longDuration)
+        )
+
+        // Ultra-fast (> 45s/s) forward & reverse -> 4000ms grid
+        assertEquals(
+            124_000L,
+            ScrubMath.coalesceFastScrubTargetMs(123_456L, 60_000f, false, longDuration)
+        )
+        assertEquals(
+            120_000L,
+            ScrubMath.coalesceFastScrubTargetMs(121_500L, -55_000f, false, longDuration)
+        )
+
+        // Clamps safely to duration even when rounded 4000ms grid point exceeds duration
+        val oddDuration = 303_000L
+        assertEquals(
+            oddDuration,
+            ScrubMath.coalesceFastScrubTargetMs(302_500L, 60_000f, false, oddDuration)
+        )
+        assertEquals(
+            0L,
+            ScrubMath.coalesceFastScrubTargetMs(-5_000L, -60_000f, false, oddDuration)
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // buildSmartPrefetchOrder — v2.0.0 3-phase long-video prefetch ordering
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun buildSmartPrefetchOrder_edgeCasesAndZeroDuplicates() {
+        assertEquals(emptyList<Int>(), buildSmartPrefetchOrder(0, 0, 16))
+        assertEquals(listOf(0), buildSmartPrefetchOrder(1, 0, 16))
+
+        for (size in listOf(10, 35, 120, 400)) {
+            val order = buildSmartPrefetchOrder(totalItems = size, priorityIndex = size / 2, anchorCount = 16)
+            assertEquals(size, order.size)
+            assertEquals(size, order.toSet().size)
+            assertTrue(order.all { it in 0 until size })
+        }
+    }
+
+    @Test
+    fun buildSmartPrefetchOrder_enforcesPhase0AnchorsThenPhase1WindowThenPhase2Fill() {
+        val total = 300
+        val priority = 120
+        val anchors = 16
+
+        val order = buildSmartPrefetchOrder(totalItems = total, priorityIndex = priority, anchorCount = anchors)
+        assertEquals(total, order.size)
+        assertEquals(total, order.toSet().size)
+
+        // Phase 0: First 16 items are evenly spaced coarse anchors spanning 0..299
+        val phase0 = order.take(anchors)
+        assertEquals(0, phase0.first())
+        assertEquals(total - 1, phase0.last())
+        assertTrue(phase0.zipWithNext().all { (a, b) -> b > a })
+        val anchorSet = phase0.toSet()
+
+        // Phase 1: Immediately after anchors come ALL non-anchor items in [priority - 6 .. priority + 45]
+        val expectedWindowRange = (priority - 6)..(priority + 45)
+        val expectedWindowItems = expectedWindowRange.filterNot { it in anchorSet }.toSet()
+        val afterAnchors = order.drop(anchors)
+        val phase1Actual = afterAnchors.take(expectedWindowItems.size)
+        assertEquals(expectedWindowItems, phase1Actual.toSet())
+
+        // Inside Phase 1, forward neighbors from priority appear before backward neighbors
+        val firstNonAnchorForward = (priority..(priority + 45)).first { it !in anchorSet }
+        val firstNonAnchorBackward = ((priority - 1) downTo (priority - 6)).first { it !in anchorSet }
+        assertTrue(phase1Actual.indexOf(firstNonAnchorForward) < phase1Actual.indexOf(firstNonAnchorBackward))
+
+        // Phase 2: Remaining non-anchor, non-window items complete full coverage
+        val phase2Actual = afterAnchors.drop(expectedWindowItems.size)
+        assertTrue(phase2Actual.none { it in anchorSet || it in expectedWindowRange })
+        assertEquals(total - anchors - expectedWindowItems.size, phase2Actual.size)
+    }
+
+    @Test
+    fun buildSmartPrefetchOrder_zeroAnchorsStartsAtPriorityAndClampsOutOfBounds() {
+        val order = buildSmartPrefetchOrder(totalItems = 25, priorityIndex = 10, anchorCount = 0)
+        assertEquals(25, order.size)
+        assertEquals(25, order.toSet().size)
+        assertEquals(10, order.first())
+
+        val clampedNeg = buildSmartPrefetchOrder(totalItems = 50, priorityIndex = -20, anchorCount = 0)
+        assertEquals(0, clampedNeg.first())
+
+        val clampedHigh = buildSmartPrefetchOrder(totalItems = 50, priorityIndex = 999, anchorCount = 0)
+        assertEquals(49, clampedHigh.first())
+    }
+
+    @Test
+    fun buildProgressiveFrameTimestampsMs_coversFullDurationWithCoarseAnchorsFirst() {
+        val durationMs = 7_200_000L // 2 hours
+        val timestamps = buildProgressiveFrameTimestampsMs(durationMs, frameCount = 96)
+
+        assertEquals(96, timestamps.size)
+        assertEquals(96, timestamps.toSet().size)
+        assertTrue(timestamps.all { it in 0L..durationMs })
+
+        // First 16 frames span start to end of the 2-hour movie immediately
+        val coarseFirst16 = timestamps.take(16)
+        assertEquals(0L, coarseFirst16.first())
+        assertEquals(durationMs - 1L, coarseFirst16.last())
+    }
 }

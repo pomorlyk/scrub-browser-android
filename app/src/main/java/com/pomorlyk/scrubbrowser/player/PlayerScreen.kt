@@ -13,6 +13,7 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -69,7 +70,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -104,6 +107,7 @@ import com.pomorlyk.scrubbrowser.data.SettingsStore
 import com.pomorlyk.scrubbrowser.data.SniffedVideo
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -188,23 +192,30 @@ fun PlayerScreen(
     var showSettingsDialog by remember { mutableStateOf(false) }
     var orientationLockedLandscape by remember { mutableStateOf<Boolean?>(null) }
 
-    // Prefetch manager (background aggressive caching for online streams)
+    // Prefetch manager (background 3-phase smart caching for online streams)
     val prefetchManager = remember(appContext, video.url, video.headers) {
         AggressivePrefetchManager(appContext) { latestSettings }
     }
     val prefetchProgress by prefetchManager.prefetchProgress.collectAsState()
+    val latestPrefetchProgress by rememberUpdatedState(prefetchProgress)
 
-    // ExoPlayer with 10-minute back buffer + 3-minute ahead buffer + CacheManager
+    // 120fps hardware keyframe preview ring for long local videos (>= 60s)
+    val previewCache = remember(appContext, video.url, video.headers) {
+        LongVideoPreviewCache(appContext)
+    }
+    val cachedPreviewFrameCount by previewCache.cachedFrameCount.collectAsState()
+
+    // ExoPlayer with instant-start LoadControl (150ms/250ms), 15-min back buffer + 3-min ahead buffer
     val exoPlayer = remember(video.url, video.headers) {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                120_000, // minBufferMs (2 min)
+                60_000,  // minBufferMs (1 min)
                 180_000, // maxBufferMs (3 min ahead buffer)
-                1_500,   // bufferForPlaybackMs
-                2_500    // bufferForPlaybackAfterRebufferMs
+                150,     // bufferForPlaybackMs (instant seek-to-play start)
+                250      // bufferForPlaybackAfterRebufferMs (instant recovery)
             )
             .setBackBuffer(
-                600_000, // 10 min back buffer retained in RAM
+                900_000, // 15 min back buffer retained from keyframe in RAM
                 true
             )
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -229,17 +240,21 @@ fun PlayerScreen(
             }
     }
 
-    // Hardware scrub engine
+    // Hardware scrub engine (VideoFrameMetadataListener + 16x shuttle + uncached grid coalescing)
     val scrubController = remember(exoPlayer) {
-        HardwareScrubController(exoPlayer) { scrubbing, targetMs, deltaMs ->
+        HardwareScrubController(
+            player = exoPlayer,
+            isTargetLocallyAvailable = { isLocalVideo || latestPrefetchProgress >= 0.99f }
+        ) { scrubbing, targetMs, deltaMs ->
             isScrubbing = scrubbing
             scrubTargetMs = targetMs
             scrubDeltaMs = deltaMs
             prefetchManager.pauseForActiveScrub(scrubbing)
+            previewCache.pauseForActiveScrub(scrubbing)
             if (!scrubbing) {
                 livePositionMs = targetMs
                 val dur = exoPlayer.duration
-                if (dur != C.TIME_UNSET && dur > 0L) {
+                if (dur != C.TIME_UNSET && dur > 0L && !isLocalVideo) {
                     prefetchManager.setPriorityPosition(targetMs.toFloat() / dur.toFloat())
                 }
             }
@@ -250,6 +265,13 @@ fun PlayerScreen(
     LaunchedEffect(video.url, settings.wifiFullPrefetch, settings.cellularPrefetch) {
         if (!isLocalVideo) {
             prefetchManager.start(video)
+        }
+    }
+
+    // Populate 96-frame hardware keyframe preview ring for long local videos (>= 60s)
+    LaunchedEffect(video.url, durationMs) {
+        if (isLocalVideo && durationMs >= LongVideoPreviewCache.MIN_DURATION_MS) {
+            previewCache.startForLocalVideo(video.url, durationMs)
         }
     }
 
@@ -282,6 +304,7 @@ fun PlayerScreen(
             exoPlayer.removeListener(listener)
             scrubController.release()
             prefetchManager.release()
+            previewCache.release()
             exoPlayer.release()
         }
     }
@@ -334,23 +357,27 @@ fun PlayerScreen(
         }
     }
 
-    // Poll live position & keep prefetch priority synced with current playback point
+    // Poll live player position (40ms during scrub for crisp preview handoff, 120ms idle)
+    // and re-center long-video prefetch priority every ~3 seconds during playback
     LaunchedEffect(exoPlayer) {
+        var lastPrefetchSyncRealtimeMs = 0L
         while (true) {
-            if (!scrubController.isScrubbing) {
-                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val buf = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-                val dur = exoPlayer.duration
-                livePositionMs = pos
-                bufferedMs = buf
-                if (dur != C.TIME_UNSET && dur > 0L) {
-                    durationMs = dur
-                    if (!isLocalVideo) {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val buf = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration
+            livePositionMs = pos
+            bufferedMs = buf
+            if (dur != C.TIME_UNSET && dur > 0L) {
+                durationMs = dur
+                if (!scrubController.isScrubbing && !isLocalVideo) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastPrefetchSyncRealtimeMs >= 3_000L) {
+                        lastPrefetchSyncRealtimeMs = now
                         prefetchManager.setPriorityPosition(pos.toFloat() / dur.toFloat())
                     }
                 }
             }
-            delay(120L)
+            delay(if (scrubController.isScrubbing) 40L else 120L)
         }
     }
 
@@ -439,6 +466,40 @@ fun PlayerScreen(
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        // 1b. Instant 120fps Hardware Keyframe Preview Overlay for long local videos:
+        // ONLY shown while scrubbing AND ExoPlayer is still settling (>450ms lag or buffering)
+        // AND a real decoded non-recycled Bitmap exists — zero black-screen risk!
+        val previewBitmap = if (
+            isLocalVideo &&
+            isScrubbing &&
+            cachedPreviewFrameCount > 0 &&
+            (isBuffering || abs(livePositionMs - scrubTargetMs) > 450L)
+        ) {
+            val maxDistMs = maxOf(
+                15_000L,
+                if (durationMs > 0L) {
+                    durationMs / LongVideoPreviewCache.TARGET_FRAME_COUNT.toLong()
+                } else {
+                    15_000L
+                }
+            )
+            previewCache.getNearestPreview(scrubTargetMs, maxDistMs)
+        } else {
+            null
+        }
+        if (previewBitmap != null && !previewBitmap.isRecycled) {
+            Image(
+                bitmap = previewBitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = if (settings.aspectMode == AspectMode.FILL) {
+                    ContentScale.Crop
+                } else {
+                    ContentScale.Fit
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // 2. Full-surface pure high-tolerance horizontal scrub & tap layer
         // (Strictly minimal: no edge brightness/volume swipes, no vertical precision tiers)

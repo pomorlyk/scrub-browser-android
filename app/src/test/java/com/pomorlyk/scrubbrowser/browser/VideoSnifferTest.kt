@@ -136,6 +136,10 @@ class VideoSnifferTest {
         )
         for (url in hijackUrls) {
             assertTrue("Expected blocked: $url", VideoSniffer.isBlockedPopupOrHijack(url, "video.example.com"))
+            assertTrue(
+                "Expected blocked even with allowHttpPopups=true: $url",
+                VideoSniffer.isBlockedPopupOrHijack(url, "video.example.com", allowHttpPopups = true)
+            )
         }
     }
 
@@ -155,6 +159,34 @@ class VideoSnifferTest {
     }
 
     @Test
+    fun isBlockedPopupOrHijack_popupTabModeAllowsHttpRedirectsButStillBlocksApk() {
+        // In v2.0.0 multi-window popup mode, HTTP(S) popup tabs are allowed to load so
+        // the user can close them and return to the parent playback tab without an ad loop.
+        assertFalse(
+            VideoSniffer.isBlockedPopupOrHijack(
+                "https://popads.net/pop?id=99",
+                "video.example.com",
+                allowHttpPopups = true
+            )
+        )
+        assertFalse(
+            VideoSniffer.isBlockedPopupOrHijack(
+                "https://sponsor.example.net/ads/promo",
+                "video.example.com",
+                allowHttpPopups = true
+            )
+        )
+        // Drive-by APK downloads and non-http schemes remain strictly blocked!
+        assertTrue(
+            VideoSniffer.isBlockedPopupOrHijack(
+                "https://dl.random-site.xyz/fake-player.apk",
+                "video.example.com",
+                allowHttpPopups = true
+            )
+        )
+    }
+
+    @Test
     fun isBlockedPopupOrHijack_allowsLegitimateNavigation() {
         assertFalse(VideoSniffer.isBlockedPopupOrHijack("https://video.example.com/watch/123", "video.example.com"))
         assertFalse(VideoSniffer.isBlockedPopupOrHijack("https://m.bilibili.com/video/BV1xx411c7mD", "www.bilibili.com"))
@@ -162,7 +194,20 @@ class VideoSnifferTest {
         assertFalse(VideoSniffer.isBlockedPopupOrHijack("about:blank", "video.example.com"))
     }
 
-    // ---- normalizeInputUrl ----
+    // ---- looksLikeUrl & normalizeInputUrl ----
+
+    @Test
+    fun looksLikeUrl_distinguishesUrlsFromSearchQueries() {
+        assertTrue(VideoSniffer.looksLikeUrl("https://example.com"))
+        assertTrue(VideoSniffer.looksLikeUrl("m.bilibili.com/video/BV123"))
+        assertTrue(VideoSniffer.looksLikeUrl("192.168.1.10:8080/nas"))
+        assertTrue(VideoSniffer.looksLikeUrl("localhost:3000"))
+
+        assertFalse(VideoSniffer.looksLikeUrl("kotlin"))
+        assertFalse(VideoSniffer.looksLikeUrl("funny cat video 4k"))
+        assertFalse(VideoSniffer.looksLikeUrl("流浪地球 4K"))
+        assertFalse(VideoSniffer.looksLikeUrl("   "))
+    }
 
     @Test
     fun normalizeInputUrl_normalizesDomainsIpsAndSearchQueries() {
@@ -197,6 +242,12 @@ class VideoSnifferTest {
 
         val singleWordSearch = VideoSniffer.normalizeInputUrl("kotlin")
         assertEquals("https://www.bing.com/search?q=kotlin", singleWordSearch)
+
+        val baiduSearch = VideoSniffer.normalizeInputUrl(
+            "android compose",
+            searchTemplate = "https://www.baidu.com/s?wd=%s"
+        )
+        assertEquals("https://www.baidu.com/s?wd=android+compose", baiduSearch)
 
         assertEquals("", VideoSniffer.normalizeInputUrl("   "))
     }

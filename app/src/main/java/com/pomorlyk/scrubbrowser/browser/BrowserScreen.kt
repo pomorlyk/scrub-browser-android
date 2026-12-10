@@ -5,9 +5,12 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.provider.OpenableColumns
 import android.view.View
 import android.view.ViewGroup
@@ -17,6 +20,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -24,37 +28,33 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,29 +63,26 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.VideoLibrary
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -95,11 +92,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -108,9 +106,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -125,30 +126,36 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.pomorlyk.scrubbrowser.data.Bookmark
+import com.pomorlyk.scrubbrowser.data.BrowserTabRecord
+import com.pomorlyk.scrubbrowser.data.HistoryEntry
+import com.pomorlyk.scrubbrowser.data.SearchEngine
+import com.pomorlyk.scrubbrowser.data.SearchHistoryEntry
 import com.pomorlyk.scrubbrowser.data.SettingsStore
 import com.pomorlyk.scrubbrowser.data.SniffedVideo
+import com.pomorlyk.scrubbrowser.data.SpaceId
+import com.pomorlyk.scrubbrowser.data.SpaceRepository
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import java.util.Locale
+import java.util.concurrent.Executors
 
-private val BgDark = Color(0xFF0D0E12)
-private val BarSurface = Color(0xFF14161E)
-private val CardSurface = Color(0xFF1A1D28)
-private val CardElevated = Color(0xFF222636)
-private val BorderSubtle = Color(0xFF282D3E)
-private val AccentBlue = Color(0xFF4F8CFF)
-private val AccentCyan = Color(0xFF38BDF8)
 private val AccentGold = Color(0xFFFBBF24)
-private val TextPrimary = Color(0xFFF3F4F6)
-private val TextSecondary = Color(0xFF9CA3AF)
-private val TextMuted = Color(0xFF6B7280)
-private val PillBg = Color(0xE8162033)
-private val PillBorder = Color(0x7060A5FA)
+private val TakeoverPillBg = Color(0xE8162033)
+private val TakeoverPillBorder = Color(0x7060A5FA)
+private val PopupBannerBg = Color(0xFFF59E0B)
+private val PopupBannerText = Color(0xFF1A1100)
 
-private val HTTP_URL_EXTRACT_REGEX = Regex("https?://[^\\s<>\"'\\u4e00-\\u9fff]+", RegexOption.IGNORE_CASE)
+private val HTTP_URL_EXTRACT_REGEX =
+    Regex("https?://[^\\s<>\"'\\u4e00-\\u9fff]+", RegexOption.IGNORE_CASE)
 
 /**
- * Minimal video-specialized multi-tab browser with automatic stream sniffing,
- * popup/hijack blocking, in-memory tab WebViews, local video picker,
- * and automatic fullscreen native takeover.
+ * Video-specialized multi-tab browser (v2.0.0) featuring:
+ * - Dual strictly isolated spaces (NORMAL & HIDDEN) with disguised Settings entry
+ * - Always-present bottom 2-tab bar (「标签组」 / 「收藏」) with parabolic drop-in animations
+ * - Chrome-style collapsible real-thumbnail tab groups + individual webpage renaming + LRU WebView cache
+ * - Real multi-window window.open child-tab support with 1-tap return banner (fixes ad-redirect loops)
+ * - Minimalist search-box homepage with switchable search engines & isolated search/browsing history
+ * - Automatic HLS/MP4/WebM stream sniffing + fullscreen native takeover + local video picker
  */
 @Composable
 fun BrowserScreen(
@@ -161,67 +168,68 @@ fun BrowserScreen(
     val activity = remember(context) { context.findComponentActivity() }
     val session = remember(activity) {
         if (activity != null) {
-            BrowserSessionRegistry.getOrCreate(activity)
+            BrowserRuntimeRegistry.getOrCreate(activity)
         } else {
-            BrowserSession(context)
+            BrowserRuntimeSession(context)
         }
     }
+    val scope = rememberCoroutineScope()
+    val colors = MaterialTheme.colorScheme
+    val webViewBgArgb = colors.background.toArgb()
+
+    val activeSpace by settingsStore.activeSpace.collectAsState()
+    val appSettings by settingsStore.settings.collectAsState()
 
     val latestOnPlayVideo by rememberUpdatedState(onPlayVideo)
+    val latestSettings by rememberUpdatedState(appSettings)
+    val latestSpace by rememberUpdatedState(activeSpace)
+    val latestWebViewBg by rememberUpdatedState(webViewBgArgb)
+
+    // Keep global session providers & space-transition cleanup outside key(activeSpace)
     SideEffect {
-        session.onPlayVideoCallback = { video ->
-            session.pauseActiveWebViewMedia()
-            latestOnPlayVideo(video)
+        session.popupNewTabEnabledProvider = { latestSettings.popupNewTabEnabled }
+        session.isIncognitoForSpaceProvider = { space ->
+            when (space) {
+                SpaceId.NORMAL -> latestSettings.incognitoNormal
+                SpaceId.HIDDEN -> latestSettings.incognitoHidden
+            }
         }
+        session.webViewBgColorProvider = { latestWebViewBg }
     }
 
-    // Detach and pause WebViews when BrowserScreen leaves composition (e.g. switching to PlayerScreen),
-    // while keeping tabs & WebViews alive in memory for the Activity's lifetime.
+    // Handle space transitions (including MainActivity.onStop auto-lock HIDDEN -> NORMAL)
+    var previousSpace by remember { mutableStateOf(activeSpace) }
+    LaunchedEffect(activeSpace) {
+        if (previousSpace != activeSpace) {
+            val outgoing = previousSpace
+            val outgoingIncognito = when (outgoing) {
+                SpaceId.NORMAL -> latestSettings.incognitoNormal
+                SpaceId.HIDDEN -> latestSettings.incognitoHidden
+            }
+            session.captureActiveThumbnail(outgoing, settingsStore.repoFor(outgoing))
+            session.detachAndPauseSpace(outgoing)
+            // Strict cookie isolation when leaving Hidden Space or an Incognito space
+            if (outgoing == SpaceId.HIDDEN || outgoingIncognito) {
+                session.clearCookiesAndStorage()
+            }
+            previousSpace = activeSpace
+        }
+        settingsStore.repoFor(activeSpace).ensureAtLeastOneTab()
+    }
+
+    // Propagate popupNewTabEnabled toggle dynamically to live WebViews
+    LaunchedEffect(appSettings.popupNewTabEnabled) {
+        session.updateMultipleWindowsSetting(appSettings.popupNewTabEnabled)
+    }
+
+    // Lifecycle cleanup
     DisposableEffect(session, activity) {
-        session.resumeActiveWebView()
         onDispose {
             if (activity == null) {
                 session.destroyAll()
             } else {
                 session.detachAndPauseAll()
             }
-        }
-    }
-
-    val bookmarks by settingsStore.bookmarks.collectAsState()
-    val activeTab = session.activeTab
-
-    var urlInput by remember { mutableStateOf(activeTab.url) }
-    var isUrlFocused by remember { mutableStateOf(false) }
-    var showTabSheet by remember { mutableStateOf(false) }
-    var showStreamMenu by remember { mutableStateOf(false) }
-    var showAddBookmarkDialog by remember { mutableStateOf(false) }
-
-    val focusRequester = remember { FocusRequester() }
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-
-    // Sync address bar text whenever active tab or its URL changes (unless user is typing)
-    LaunchedEffect(activeTab.id, activeTab.url, isUrlFocused) {
-        if (!isUrlFocused) {
-            urlInput = activeTab.url
-        }
-    }
-
-    // Consume external URL intents (ACTION_SEND / ACTION_VIEW)
-    LaunchedEffect(initialUrl) {
-        val raw = initialUrl?.trim().orEmpty()
-        if (raw.isNotEmpty()) {
-            val extracted = extractSharedUrlOrInput(raw)
-            val normalized = VideoSniffer.normalizeInputUrl(extracted)
-            if (normalized.isNotEmpty()) {
-                if (session.activeTab.isHome) {
-                    session.loadUrlInActiveTab(normalized)
-                } else {
-                    session.openNewTabAndLoad(normalized)
-                }
-            }
-            onConsumeInitialUrl()
         }
     }
 
@@ -236,7 +244,11 @@ fun BrowserScreen(
                 )
             }
             val displayName = resolveDocumentDisplayName(context, uri)
-            session.pauseActiveWebViewMedia()
+            val currentSpace = latestSpace
+            session.pauseActiveWebViewMedia(
+                currentSpace,
+                settingsStore.repoFor(currentSpace).activeTabId.value
+            )
             latestOnPlayVideo(
                 SniffedVideo(
                     url = uri.toString(),
@@ -251,41 +263,192 @@ fun BrowserScreen(
         openLocalVideoLauncher.launch(arrayOf("video/*"))
     }
 
-    val navigateInput: (String) -> Unit = { rawInput ->
-        val normalized = VideoSniffer.normalizeInputUrl(rawInput)
-        if (normalized.isNotEmpty()) {
-            urlInput = normalized
-            focusManager.clearFocus()
-            keyboardController?.hide()
-            session.loadUrlInActiveTab(normalized)
+    // Strictly isolate all space-scoped StateFlow collectors, LaunchedEffects, and modals via key(activeSpace)
+    // so frame 0 after a space switch initializes synchronously from the target repo with zero cross-space leak.
+    key(activeSpace) {
+        val repo = remember(activeSpace) { settingsStore.repoFor(activeSpace) }
+
+        val tabs by repo.tabs.collectAsState()
+        val activeTabId by repo.activeTabId.collectAsState()
+        val groups by repo.groups.collectAsState()
+        val bookmarks by repo.bookmarks.collectAsState()
+        val bookmarkFolders by repo.bookmarkFolders.collectAsState()
+        val history by repo.history.collectAsState()
+        val searchHistory by repo.searchHistory.collectAsState()
+
+        val isCurrentIncognito = when (activeSpace) {
+            SpaceId.NORMAL -> appSettings.incognitoNormal
+            SpaceId.HIDDEN -> appSettings.incognitoHidden
+        }
+        val activeEngine = remember(
+            appSettings.searchEngineId,
+            appSettings.customSearchName,
+            appSettings.customSearchTemplate
+        ) {
+            SettingsStore.resolveActiveSearchEngine(appSettings)
+        }
+
+        // Ensure current space always has at least one persisted tab
+        LaunchedEffect(repo, tabs.isEmpty()) {
+            if (tabs.isEmpty()) {
+                repo.ensureAtLeastOneTab()
+            }
+        }
+
+        val activeTabRecord: BrowserTabRecord? = remember(tabs, activeTabId) {
+            tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
+        }
+        val isHomeTab = activeTabRecord == null ||
+            (activeTabRecord.url.isBlank() && activeTabRecord.isPopupChildOfTabId == null)
+
+        // Space-local UI state (resets automatically on space switch / background auto-lock)
+        var urlInput by remember { mutableStateOf(activeTabRecord?.url.orEmpty()) }
+        var isUrlFocused by remember { mutableStateOf(false) }
+        var openHubSection by remember { mutableStateOf<HubSection?>(null) }
+        var showSettingsDialog by remember { mutableStateOf(false) }
+        var showStreamMenu by remember { mutableStateOf(false) }
+
+        // Coordinates & drop-in animations
+        var starButtonCenter by remember { mutableStateOf(Offset.Zero) }
+        var urlBarCenter by remember { mutableStateOf(Offset.Zero) }
+        var groupsTabCenter by remember { mutableStateOf(Offset.Zero) }
+        var bookmarksTabCenter by remember { mutableStateOf(Offset.Zero) }
+        var dropEventCounter by remember { mutableLongStateOf(1L) }
+        var activeDropEvent by remember { mutableStateOf<DropInEvent?>(null) }
+
+        val groupsBounce = remember { Animatable(1f) }
+        val bookmarksBounce = remember { Animatable(1f) }
+
+        val emitDropIn: (DropTarget, String, Offset) -> Unit = { target, label, start ->
+            val nextId = dropEventCounter++
+            activeDropEvent = DropInEvent(
+                id = nextId,
+                target = target,
+                label = label,
+                startOffset = start
+            )
+        }
+
+        SideEffect {
+            session.onPlayVideoCallback = { video ->
+                session.pauseActiveWebViewMedia(activeSpace, activeTabRecord?.id)
+                latestOnPlayVideo(video)
+            }
+            session.onTabAddedDropHint = { label ->
+                emitDropIn(DropTarget.TAB_GROUPS, label, urlBarCenter)
+            }
+        }
+
+        // Defense-in-depth: ensure active tab truly belongs to activeSpace's repo before loading its WebView
+        LaunchedEffect(activeSpace, activeTabRecord?.id, activeTabRecord?.url) {
+            val record = activeTabRecord
+            if (record != null &&
+                record.url.isNotBlank() &&
+                repo.spaceId == activeSpace &&
+                repo.tabs.value.any { it.id == record.id }
+            ) {
+                session.ensureLiveRuntime(
+                    space = activeSpace,
+                    record = record,
+                    repo = repo
+                )
+            }
+        }
+
+        val focusRequester = remember { FocusRequester() }
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
+
+        // Sync address bar text with active tab URL
+        LaunchedEffect(activeTabRecord?.id, activeTabRecord?.url, isUrlFocused) {
+            if (!isUrlFocused) {
+                urlInput = activeTabRecord?.url.orEmpty()
+            }
+        }
+
+        // Consume external intents (ACTION_SEND / ACTION_VIEW)
+        LaunchedEffect(initialUrl, activeSpace) {
+            val raw = initialUrl?.trim().orEmpty()
+            if (raw.isNotEmpty()) {
+                val extracted = extractSharedUrlOrInput(raw)
+                val targetUrl = if (VideoSniffer.looksLikeUrl(extracted)) {
+                    VideoSniffer.normalizeInputUrl(extracted)
+                } else {
+                    settingsStore.buildSearchUrl(extracted)
+                }
+                if (targetUrl.isNotEmpty()) {
+                    val current = repo.ensureAtLeastOneTab()
+                    if (current.url.isBlank()) {
+                        session.loadUrlInTab(activeSpace, current.id, targetUrl, repo)
+                    } else {
+                        val created = repo.createTab(url = targetUrl, groupId = current.groupId, select = true)
+                        session.loadUrlInTab(activeSpace, created.id, targetUrl, repo)
+                        emitDropIn(DropTarget.TAB_GROUPS, VideoSniffer.extractHost(targetUrl) ?: "新标签", urlBarCenter)
+                    }
+                }
+                onConsumeInitialUrl()
+            }
+        }
+
+    val submitAddressOrSearch: (String) -> Unit = { rawInput ->
+        val trimmed = rawInput.trim()
+        if (trimmed.isNotEmpty()) {
+            val targetUrl = if (VideoSniffer.looksLikeUrl(trimmed)) {
+                VideoSniffer.normalizeInputUrl(trimmed)
+            } else {
+                if (!settingsStore.isCurrentSpaceIncognito()) {
+                    repo.recordSearch(trimmed, activeEngine.id)
+                }
+                settingsStore.buildSearchUrl(trimmed)
+            }
+            if (targetUrl.isNotEmpty()) {
+                urlInput = targetUrl
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                val current = activeTabRecord ?: repo.ensureAtLeastOneTab()
+                session.loadUrlInTab(activeSpace, current.id, targetUrl, repo)
+            }
         }
     }
 
-    // Hardware / gesture back handling
+    // Observe live runtime state for current tab
+    @Suppress("UNUSED_VARIABLE")
+    val poolVersion = session.poolVersion(activeSpace)
+    val activeRuntime = activeTabRecord?.let { session.getLiveRuntime(activeSpace, it.id) }
+    val sniffedCounts = session.sniffedCountsForSpace(activeSpace)
+
     val canHandleBack = session.customFullscreenView != null ||
-        showTabSheet ||
+        showSettingsDialog ||
+        openHubSection != null ||
         showStreamMenu ||
-        showAddBookmarkDialog ||
-        !activeTab.isHome
+        !isHomeTab
 
     BackHandler(enabled = canHandleBack) {
         when {
             session.customFullscreenView != null -> session.exitCustomFullscreen()
-            showAddBookmarkDialog -> showAddBookmarkDialog = false
+            showSettingsDialog -> showSettingsDialog = false
             showStreamMenu -> showStreamMenu = false
-            showTabSheet -> showTabSheet = false
-            activeTab.webView?.canGoBack() == true -> activeTab.webView?.goBack()
-            !activeTab.isHome -> session.navigateActiveTabToHome()
+            openHubSection != null -> openHubSection = null
+            activeRuntime?.webView?.canGoBack() == true -> activeRuntime.webView.goBack()
+            activeTabRecord != null && activeTabRecord.isPopupChildOfTabId != null -> {
+                val id = activeTabRecord.id
+                session.closeTabRuntime(activeSpace, id)
+                repo.closeTab(id)
+            }
+            activeTabRecord != null && activeTabRecord.url.isNotBlank() -> {
+                session.navigateTabToHome(activeSpace, activeTabRecord.id, repo)
+            }
         }
     }
 
-    val isBookmarked = activeTab.url.isNotBlank() &&
-        bookmarks.any { it.url.equals(activeTab.url, ignoreCase = true) }
+    val currentUrl = activeTabRecord?.url.orEmpty()
+    val isBookmarked = currentUrl.isNotBlank() &&
+        bookmarks.any { it.url.equals(currentUrl, ignoreCase = true) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(BgDark)
+            .background(colors.background)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Compact Top Bar
@@ -295,78 +458,125 @@ fun BrowserScreen(
                 isUrlFocused = isUrlFocused,
                 onUrlFocusChange = { isUrlFocused = it },
                 focusRequester = focusRequester,
-                onSubmitUrl = { navigateInput(urlInput) },
-                canGoBack = !activeTab.isHome,
+                onSubmitUrl = { submitAddressOrSearch(urlInput) },
+                canGoBack = !isHomeTab,
                 onBackClick = {
-                    if (activeTab.webView?.canGoBack() == true) {
-                        activeTab.webView?.goBack()
-                    } else if (!activeTab.isHome) {
-                        session.navigateActiveTabToHome()
+                    when {
+                        activeRuntime?.webView?.canGoBack() == true -> activeRuntime.webView.goBack()
+                        activeTabRecord != null && activeTabRecord.isPopupChildOfTabId != null -> {
+                            val id = activeTabRecord.id
+                            session.closeTabRuntime(activeSpace, id)
+                            repo.closeTab(id)
+                        }
+                        activeTabRecord != null && !isHomeTab -> {
+                            session.navigateTabToHome(activeSpace, activeTabRecord.id, repo)
+                        }
                     }
                 },
-                isLoading = activeTab.isLoading,
-                isHome = activeTab.isHome,
+                isLoading = activeRuntime?.isLoading == true,
+                isHome = isHomeTab,
                 onReloadOrStopClick = {
-                    val wv = activeTab.webView ?: return@BrowserTopBar
-                    if (activeTab.isLoading) {
-                        wv.stopLoading()
-                        activeTab.isLoading = false
+                    val rt = activeRuntime ?: return@BrowserTopBar
+                    if (rt.isLoading) {
+                        rt.webView.stopLoading()
+                        rt.isLoading = false
                     } else {
-                        activeTab.sniffedVideos = emptyList()
-                        wv.reload()
+                        rt.sniffedVideos = emptyList()
+                        rt.webView.reload()
                     }
                 },
                 isBookmarked = isBookmarked,
+                isIncognito = isCurrentIncognito,
                 onBookmarkToggle = {
-                    if (activeTab.url.isBlank()) {
-                        showAddBookmarkDialog = true
+                    if (currentUrl.isBlank()) {
+                        openHubSection = HubSection.BOOKMARKS
                     } else if (isBookmarked) {
-                        settingsStore.removeBookmark(activeTab.url)
+                        repo.removeBookmarkByUrl(currentUrl)
                     } else {
-                        val title = activeTab.title.ifBlank {
-                            VideoSniffer.extractHost(activeTab.url) ?: activeTab.url
-                        }
-                        settingsStore.addBookmark(title = title, url = activeTab.url)
+                        val title = activeTabRecord?.displayTitle?.takeIf { it.isNotBlank() }
+                            ?: VideoSniffer.extractHost(currentUrl)
+                            ?: currentUrl
+                        repo.addBookmark(title = title, url = currentUrl)
+                        emitDropIn(
+                            DropTarget.BOOKMARKS,
+                            VideoSniffer.extractHost(currentUrl) ?: title,
+                            starButtonCenter
+                        )
                     }
                 },
-                tabCount = session.tabs.size,
-                onTabsClick = {
+                onLocalVideoClick = launchLocalPicker,
+                onSettingsClick = {
                     focusManager.clearFocus()
                     keyboardController?.hide()
-                    showTabSheet = !showTabSheet
+                    showSettingsDialog = true
                 },
-                onLocalVideoClick = launchLocalPicker
+                onStarPositioned = { starButtonCenter = it },
+                onUrlBarPositioned = { urlBarCenter = it }
             )
 
-            // Slim loading progress indicator
-            if (activeTab.isLoading && activeTab.progress in 1..99) {
+            // Slim Loading Progress Bar
+            if (activeRuntime?.isLoading == true && activeRuntime.progress in 1..99) {
                 LinearProgressIndicator(
-                    progress = { activeTab.progress / 100f },
+                    progress = { activeRuntime.progress / 100f },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(2.dp),
-                    color = AccentBlue,
-                    trackColor = BarSurface
+                    color = colors.primary,
+                    trackColor = colors.surface
                 )
             } else {
-                HorizontalDivider(thickness = 0.5.dp, color = BorderSubtle)
+                HorizontalDivider(thickness = 0.5.dp, color = colors.outline.copy(alpha = 0.5f))
             }
 
-            // Main Content Area: Home View OR live tab WebView container
+            // Prominent 1-Tap Return Banner when viewing a window.open popup child tab (fixes ad-redirect loops!)
+            val popupParentId = activeTabRecord?.isPopupChildOfTabId
+            if (activeTabRecord != null && popupParentId != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = PopupBannerBg,
+                    shadowElevation = 4.dp,
+                    onClick = {
+                        val closingId = activeTabRecord.id
+                        session.closeTabRuntime(activeSpace, closingId)
+                        repo.closeTab(closingId)
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = "← 返回原播放页（并关闭此跳转页）",
+                            color = PopupBannerText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Main Content Area (Homepage Search Dashboard OR Live Tab WebView) + Hub Overlay
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                // Keep AndroidView container attached while browsing so tab switches swap WebView instantly without reloading
-                if (!activeTab.isHome && activeTab.webView != null) {
-                    val targetWebView = activeTab.webView
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx -> FrameLayout(ctx) },
-                        onRelease = { container -> container.removeAllViews() },
-                        update = { container ->
-                            if (targetWebView != null) {
+                if (!isHomeTab) {
+                    if (activeRuntime != null) {
+                        val targetWebView = activeRuntime.webView
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx -> FrameLayout(ctx) },
+                            onRelease = { container -> container.removeAllViews() },
+                            update = { container ->
                                 if (container.childCount != 1 || container.getChildAt(0) !== targetWebView) {
                                     container.removeAllViews()
                                     (targetWebView.parent as? ViewGroup)?.removeView(targetWebView)
@@ -378,90 +588,251 @@ fun BrowserScreen(
                                         )
                                     )
                                 }
-                            } else {
-                                container.removeAllViews()
                             }
-                        }
-                    )
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(colors.background)
+                        )
+                    }
                 } else {
-                    HomeDashboard(
+                    HomeSearchDashboard(
+                        activeEngine = activeEngine,
+                        customSearchName = appSettings.customSearchName,
+                        hasCustomSearch = appSettings.customSearchTemplate.isNotBlank(),
+                        isIncognito = isCurrentIncognito,
+                        searchHistory = searchHistory,
+                        history = history,
                         bookmarks = bookmarks,
-                        onOpenBookmark = { bookmark ->
-                            session.loadUrlInActiveTab(bookmark.url)
+                        onSelectEngine = { engineId ->
+                            settingsStore.updateSettings { it.copy(searchEngineId = engineId) }
                         },
-                        onRemoveBookmark = { bookmark ->
-                            settingsStore.removeBookmark(bookmark.url)
+                        onSubmitSearchOrUrl = submitAddressOrSearch,
+                        onRemoveSearchHistory = { entry -> repo.removeSearchEntry(entry.query) },
+                        onClearSearchHistory = { repo.clearSearchHistory() },
+                        onOpenHistoryEntry = { entry ->
+                            val current = activeTabRecord ?: repo.ensureAtLeastOneTab()
+                            session.loadUrlInTab(activeSpace, current.id, entry.url, repo)
                         },
-                        onAddBookmarkClick = { showAddBookmarkDialog = true },
-                        onOpenLocalVideo = launchLocalPicker,
-                        onFocusUrlBar = {
-                            runCatching { focusRequester.requestFocus() }
-                        }
+                        onRemoveHistoryEntry = { entry -> repo.removeHistoryEntry(entry.url) },
+                        onClearHistory = { repo.clearHistory() },
+                        onOpenBookmark = { bm ->
+                            val current = activeTabRecord ?: repo.ensureAtLeastOneTab()
+                            session.loadUrlInTab(activeSpace, current.id, bm.url, repo)
+                        },
+                        onOpenAllBookmarks = { openHubSection = HubSection.BOOKMARKS },
+                        onOpenLocalVideo = launchLocalPicker
                     )
                 }
 
                 // Floating bottom-right frosted pill: ▶ 原生接管 + stream picker dropdown
-                val detectedStreams = activeTab.sniffedVideos
-                if (!activeTab.isHome && detectedStreams.isNotEmpty() && session.customFullscreenView == null) {
+                val detectedStreams = activeRuntime?.sniffedVideos.orEmpty()
+                if (!isHomeTab &&
+                    detectedStreams.isNotEmpty() &&
+                    openHubSection == null &&
+                    session.customFullscreenView == null
+                ) {
                     NativeTakeoverPill(
                         streams = detectedStreams,
-                        tabTitle = activeTab.title,
+                        tabTitle = activeTabRecord?.displayTitle.orEmpty(),
                         menuExpanded = showStreamMenu,
                         onMenuExpandedChange = { showStreamMenu = it },
                         onSelectStream = { stream ->
                             showStreamMenu = false
-                            session.pauseActiveWebViewMedia()
-                            latestOnPlayVideo(stream.withFallbackTitle(activeTab.title))
+                            session.pauseActiveWebViewMedia(activeSpace, activeTabRecord?.id)
+                            latestOnPlayVideo(
+                                stream.withFallbackTitle(activeTabRecord?.displayTitle.orEmpty())
+                            )
                         },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .navigationBarsPadding()
-                            .padding(end = 16.dp, bottom = 20.dp)
+                            .padding(end = 14.dp, bottom = 14.dp)
+                    )
+                }
+
+                // Scrim + Hub Drawer (docked right above the always-present Bottom 2-Tab Bar)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = openHubSection != null,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0x99000000))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { openHubSection = null }
+                    )
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = openHubSection != null,
+                    enter = slideInVertically(initialOffsetY = { it }),
+                    exit = slideOutVertically(targetOffsetY = { it }),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    val sectionToShow = openHubSection ?: HubSection.GROUPS
+                    BrowserHubDrawer(
+                        section = sectionToShow,
+                        repo = repo,
+                        tabs = tabs,
+                        activeTabId = activeTabRecord?.id,
+                        groups = groups,
+                        bookmarks = bookmarks,
+                        bookmarkFolders = bookmarkFolders,
+                        sniffedCountByTabId = sniffedCounts,
+                        thumbnailRefreshTick = session.thumbnailTick(activeSpace),
+                        onSelectTab = { targetTabId ->
+                            val outgoingId = activeTabRecord?.id
+                            if (outgoingId != null && outgoingId != targetTabId) {
+                                session.captureThumbnailNow(activeSpace, outgoingId, repo)
+                                session.pauseTab(activeSpace, outgoingId)
+                            }
+                            repo.selectTab(targetTabId)
+                            session.resumeTab(activeSpace, targetTabId)
+                            openHubSection = null
+                        },
+                        onCloseTab = { tabId ->
+                            session.closeTabRuntime(activeSpace, tabId)
+                            repo.closeTab(tabId)
+                            if (repo.tabs.value.isEmpty()) {
+                                repo.ensureAtLeastOneTab()
+                            }
+                        },
+                        onCreateTab = { targetGroupId ->
+                            activeTabRecord?.id?.let { outgoingId ->
+                                session.captureThumbnailNow(activeSpace, outgoingId, repo)
+                                session.pauseTab(activeSpace, outgoingId)
+                            }
+                            val created = repo.createTab(
+                                url = "",
+                                groupId = targetGroupId,
+                                select = true
+                            )
+                            val groupName = groups.firstOrNull { it.id == targetGroupId }?.name ?: "新标签"
+                            emitDropIn(DropTarget.TAB_GROUPS, groupName, urlBarCenter)
+                            if (created.url.isBlank()) {
+                                openHubSection = null
+                            }
+                        },
+                        onMoveTabToGroup = { tabId, targetGroupId ->
+                            repo.moveTabToGroup(tabId, targetGroupId)
+                            val groupName = groups.firstOrNull { it.id == targetGroupId }?.name ?: "已移动"
+                            emitDropIn(DropTarget.TAB_GROUPS, groupName, urlBarCenter)
+                        },
+                        onDeleteGroup = { groupId, closeTabs ->
+                            if (closeTabs) {
+                                tabs.filter { it.groupId == groupId }.forEach { t ->
+                                    session.closeTabRuntime(activeSpace, t.id)
+                                }
+                            }
+                            repo.deleteGroup(groupId, closeTabs)
+                            if (repo.tabs.value.isEmpty()) {
+                                repo.ensureAtLeastOneTab()
+                            }
+                        },
+                        onOpenBookmarkCurrentTab = { bookmark ->
+                            val current = activeTabRecord ?: repo.ensureAtLeastOneTab()
+                            session.loadUrlInTab(activeSpace, current.id, bookmark.url, repo)
+                            openHubSection = null
+                        },
+                        onOpenBookmarkNewTab = { bookmark ->
+                            activeTabRecord?.id?.let { outgoingId ->
+                                session.captureThumbnailNow(activeSpace, outgoingId, repo)
+                                session.pauseTab(activeSpace, outgoingId)
+                            }
+                            val created = repo.createTab(url = bookmark.url, select = true)
+                            session.loadUrlInTab(activeSpace, created.id, bookmark.url, repo)
+                            emitDropIn(DropTarget.TAB_GROUPS, bookmark.title, urlBarCenter)
+                            openHubSection = null
+                        },
+                        onAddBookmarkUrl = { title, rawUrl, folderId ->
+                            val normalized = VideoSniffer.normalizeInputUrl(rawUrl)
+                            if (normalized.isNotEmpty()) {
+                                val cleanTitle = title.trim().ifBlank {
+                                    VideoSniffer.extractHost(normalized) ?: normalized
+                                }
+                                repo.addBookmark(title = cleanTitle, url = normalized, folderId = folderId)
+                                emitDropIn(DropTarget.BOOKMARKS, cleanTitle, starButtonCenter)
+                            }
+                        },
+                        onDismiss = { openHubSection = null },
+                        modifier = Modifier.fillMaxHeight(0.84f)
                     )
                 }
             }
-        }
 
-        // Compact Multi-Tab Switcher Sheet
-        AnimatedVisibility(
-            visible = showTabSheet,
-            enter = fadeIn(),
-            exit = fadeOut()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0x99000000))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { showTabSheet = false }
+            // Always-Present Bottom 2-Tab Bar (「标签组」 | + | 「收藏」)
+            BrowserBottomNavBar(
+                tabCount = tabs.size,
+                bookmarkCount = bookmarks.size,
+                activeHubSection = openHubSection,
+                groupsBounceScale = groupsBounce.value,
+                bookmarksBounceScale = bookmarksBounce.value,
+                onGroupsTabClick = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    if (openHubSection == HubSection.GROUPS) {
+                        openHubSection = null
+                    } else {
+                        activeTabRecord?.id?.let { id ->
+                            session.captureThumbnailNow(activeSpace, id, repo)
+                        }
+                        openHubSection = HubSection.GROUPS
+                    }
+                },
+                onBookmarksTabClick = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    openHubSection = if (openHubSection == HubSection.BOOKMARKS) {
+                        null
+                    } else {
+                        HubSection.BOOKMARKS
+                    }
+                },
+                onQuickNewTabClick = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    activeTabRecord?.id?.let { outgoingId ->
+                        session.captureThumbnailNow(activeSpace, outgoingId, repo)
+                        session.pauseTab(activeSpace, outgoingId)
+                    }
+                    repo.createTab(
+                        url = "",
+                        groupId = activeTabRecord?.groupId,
+                        select = true
+                    )
+                    openHubSection = null
+                    emitDropIn(DropTarget.TAB_GROUPS, "新标签页", urlBarCenter)
+                },
+                onGroupsTargetPositioned = { groupsTabCenter = it },
+                onBookmarksTargetPositioned = { bookmarksTabCenter = it }
             )
         }
 
-        AnimatedVisibility(
-            visible = showTabSheet,
-            enter = slideInVertically(initialOffsetY = { it }),
-            exit = slideOutVertically(targetOffsetY = { it }),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            MultiTabSheet(
-                tabs = session.tabs,
-                activeTabId = session.activeTabId,
-                onSelectTab = { tabId ->
-                    session.switchToTab(tabId)
-                    showTabSheet = false
-                },
-                onCloseTab = { tabId ->
-                    session.closeTab(tabId)
-                },
-                onNewTab = {
-                    session.openNewBlankTab()
-                    showTabSheet = false
-                },
-                onDismiss = { showTabSheet = false }
-            )
-        }
+        // Parabolic Drop-In Arc Animation Overlay (flies star/tab into bottom 收藏 / 标签组 tab)
+        DropInArcOverlay(
+            event = activeDropEvent,
+            groupsTargetOffset = groupsTabCenter,
+            bookmarksTargetOffset = bookmarksTabCenter,
+            onLanded = { target ->
+                scope.launch {
+                    when (target) {
+                        DropTarget.TAB_GROUPS -> playTabBounce(groupsBounce)
+                        DropTarget.BOOKMARKS -> playTabBounce(bookmarksBounce)
+                    }
+                }
+            },
+            onFinished = { finishedId ->
+                if (activeDropEvent?.id == finishedId) {
+                    activeDropEvent = null
+                }
+            }
+        )
 
         // Normal web fullscreen fallback (when no sniffed stream is available yet)
         val fullscreenView = session.customFullscreenView
@@ -493,22 +864,24 @@ fun BrowserScreen(
         }
     }
 
-    if (showAddBookmarkDialog) {
-        AddBookmarkDialog(
-            initialTitle = activeTab.title,
-            initialUrl = activeTab.url,
-            onDismiss = { showAddBookmarkDialog = false },
-            onConfirm = { title, rawUrl ->
-                val normalized = VideoSniffer.normalizeInputUrl(rawUrl)
-                if (normalized.isNotEmpty()) {
-                    val finalTitle = title.trim().ifBlank {
-                        VideoSniffer.extractHost(normalized) ?: normalized
-                    }
-                    settingsStore.addBookmark(title = finalTitle, url = normalized)
+        if (showSettingsDialog) {
+            BrowserSettingsDialog(
+                settingsStore = settingsStore,
+                activeSpace = activeSpace,
+                repo = repo,
+                onDismiss = { showSettingsDialog = false },
+                onOpenUrl = { targetUrl ->
+                    val current = activeTabRecord ?: repo.ensureAtLeastOneTab()
+                    session.loadUrlInTab(activeSpace, current.id, targetUrl, repo)
+                },
+                onClearWebCache = {
+                    session.clearCacheForSpace(activeSpace)
+                },
+                onSpaceSwitched = { nextSpace ->
+                    settingsStore.switchSpace(nextSpace)
                 }
-                showAddBookmarkDialog = false
-            }
-        )
+            )
+        }
     }
 }
 
@@ -526,17 +899,21 @@ private fun BrowserTopBar(
     isHome: Boolean,
     onReloadOrStopClick: () -> Unit,
     isBookmarked: Boolean,
+    isIncognito: Boolean,
     onBookmarkToggle: () -> Unit,
-    tabCount: Int,
-    onTabsClick: () -> Unit,
-    onLocalVideoClick: () -> Unit
+    onLocalVideoClick: () -> Unit,
+    onSettingsClick: () -> Unit,
+    onStarPositioned: (Offset) -> Unit,
+    onUrlBarPositioned: (Offset) -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(BarSurface)
+            .background(colors.surface)
             .statusBarsPadding()
-            .padding(horizontal = 6.dp, vertical = 7.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
@@ -544,13 +921,13 @@ private fun BrowserTopBar(
         IconButton(
             onClick = onBackClick,
             enabled = canGoBack,
-            modifier = Modifier.size(36.dp)
+            modifier = Modifier.size(34.dp)
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "返回",
-                tint = if (canGoBack) TextPrimary else TextMuted,
-                modifier = Modifier.size(20.dp)
+                tint = if (canGoBack) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.4f),
+                modifier = Modifier.size(19.dp)
             )
         }
 
@@ -558,13 +935,13 @@ private fun BrowserTopBar(
         IconButton(
             onClick = onReloadOrStopClick,
             enabled = !isHome,
-            modifier = Modifier.size(34.dp)
+            modifier = Modifier.size(32.dp)
         ) {
             Icon(
                 imageVector = if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
                 contentDescription = if (isLoading) "停止加载" else "刷新",
-                tint = if (!isHome) TextPrimary else TextMuted,
-                modifier = Modifier.size(19.dp)
+                tint = if (!isHome) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.4f),
+                modifier = Modifier.size(18.dp)
             )
         }
 
@@ -572,24 +949,31 @@ private fun BrowserTopBar(
         Surface(
             modifier = Modifier
                 .weight(1f)
-                .height(38.dp),
+                .height(36.dp)
+                .onGloballyPositioned { coords ->
+                    onUrlBarPositioned(coords.boundsInRoot().center)
+                },
             shape = RoundedCornerShape(11.dp),
-            color = CardSurface,
+            color = colors.surfaceVariant.copy(alpha = 0.72f),
             border = BorderStroke(
                 width = 1.dp,
-                color = if (isUrlFocused) AccentBlue else BorderSubtle
+                color = if (isUrlFocused) colors.primary else colors.outline.copy(alpha = 0.55f)
             )
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = if (urlInput.isBlank()) Icons.Rounded.Search else Icons.Rounded.Public,
+                    imageVector = when {
+                        isIncognito -> Icons.Rounded.VisibilityOff
+                        urlInput.isBlank() -> Icons.Rounded.Search
+                        else -> Icons.Rounded.Public
+                    },
                     contentDescription = null,
-                    tint = if (isUrlFocused) AccentBlue else TextMuted,
+                    tint = if (isUrlFocused || isIncognito) colors.primary else colors.onSurfaceVariant,
                     modifier = Modifier.size(15.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
@@ -599,9 +983,9 @@ private fun BrowserTopBar(
                 ) {
                     if (urlInput.isEmpty()) {
                         Text(
-                            text = "输入网址或搜索视频...",
-                            color = TextMuted,
-                            fontSize = 13.sp,
+                            text = if (isIncognito) "无痕浏览 · 输入网址或搜索..." else "输入网址或搜索...",
+                            color = colors.onSurfaceVariant,
+                            fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -611,10 +995,10 @@ private fun BrowserTopBar(
                         onValueChange = onUrlInputChange,
                         singleLine = true,
                         textStyle = TextStyle(
-                            color = TextPrimary,
-                            fontSize = 13.sp
+                            color = colors.onSurface,
+                            fontSize = 12.5.sp
                         ),
-                        cursorBrush = SolidColor(AccentBlue),
+                        cursorBrush = SolidColor(colors.primary),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Uri,
                             imeAction = ImeAction.Go
@@ -632,7 +1016,7 @@ private fun BrowserTopBar(
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "清除地址",
-                        tint = TextSecondary,
+                        tint = colors.onSurfaceVariant,
                         modifier = Modifier
                             .size(16.dp)
                             .clickable { onUrlInputChange("") }
@@ -641,332 +1025,519 @@ private fun BrowserTopBar(
             }
         }
 
-        // Bookmark Star Toggle
+        // Bookmark Star Toggle (tracks position for drop-in animation)
         IconButton(
             onClick = onBookmarkToggle,
-            modifier = Modifier.size(34.dp)
+            modifier = Modifier
+                .size(32.dp)
+                .onGloballyPositioned { coords ->
+                    onStarPositioned(coords.boundsInRoot().center)
+                }
         ) {
             Icon(
                 imageVector = if (isBookmarked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                contentDescription = if (isBookmarked) "取消书签" else "添加书签",
-                tint = if (isBookmarked) AccentGold else TextSecondary,
-                modifier = Modifier.size(20.dp)
+                contentDescription = if (isBookmarked) "取消收藏" else "收藏网页",
+                tint = if (isBookmarked) AccentGold else colors.onSurfaceVariant,
+                modifier = Modifier.size(19.dp)
             )
         }
 
-        // Tabs Count Badge [N]
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onTabsClick),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .border(
-                        width = 1.6.dp,
-                        color = TextPrimary,
-                        shape = RoundedCornerShape(6.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (tabCount > 99) "99" else tabCount.toString(),
-                    color = TextPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        // Local Video Button
+        // Local Video Picker Button
         IconButton(
             onClick = onLocalVideoClick,
-            modifier = Modifier.size(34.dp)
+            modifier = Modifier.size(32.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.VideoLibrary,
                 contentDescription = "打开本地视频",
-                tint = AccentCyan,
-                modifier = Modifier.size(20.dp)
+                tint = colors.primary,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+
+        // Browser Settings Button
+        IconButton(
+            onClick = onSettingsClick,
+            modifier = Modifier.size(34.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Settings,
+                contentDescription = "浏览器设置",
+                tint = colors.onSurface,
+                modifier = Modifier.size(19.dp)
             )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HomeDashboard(
+private fun HomeSearchDashboard(
+    activeEngine: SearchEngine,
+    customSearchName: String,
+    hasCustomSearch: Boolean,
+    isIncognito: Boolean,
+    searchHistory: List<SearchHistoryEntry>,
+    history: List<HistoryEntry>,
     bookmarks: List<Bookmark>,
+    onSelectEngine: (String) -> Unit,
+    onSubmitSearchOrUrl: (String) -> Unit,
+    onRemoveSearchHistory: (SearchHistoryEntry) -> Unit,
+    onClearSearchHistory: () -> Unit,
+    onOpenHistoryEntry: (HistoryEntry) -> Unit,
+    onRemoveHistoryEntry: (HistoryEntry) -> Unit,
+    onClearHistory: () -> Unit,
     onOpenBookmark: (Bookmark) -> Unit,
-    onRemoveBookmark: (Bookmark) -> Unit,
-    onAddBookmarkClick: () -> Unit,
-    onOpenLocalVideo: () -> Unit,
-    onFocusUrlBar: () -> Unit
+    onOpenAllBookmarks: () -> Unit,
+    onOpenLocalVideo: () -> Unit
 ) {
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 152.dp),
+    val colors = MaterialTheme.colorScheme
+    var searchText by remember { mutableStateOf("") }
+    var engineMenuExpanded by remember { mutableStateOf(false) }
+
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(BgDark)
-            .navigationBarsPadding(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .background(colors.background),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // Brand Header
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(modifier = Modifier.padding(bottom = 4.dp)) {
+        // Minimalist Centered Header + Search Box with Switchable Search Engine Pill
+        item(key = "home_search_hero") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 18.dp, bottom = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Text(
                     text = "Scrub Browser",
-                    color = TextPrimary,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
+                    color = colors.onBackground,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "极简视频嗅探浏览器 · 原生手势精准拖放",
-                    color = TextSecondary,
+                    text = if (isIncognito) "无痕浏览已开启 · 不保留搜索与浏览痕迹" else "极简搜索 · 视频嗅探与硬件精准拖放",
+                    color = colors.onSurfaceVariant,
                     fontSize = 12.sp
                 )
+                Spacer(modifier = Modifier.height(18.dp))
+
+                // Centered Search Bar with inline Switchable Engine Capsule
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                        .height(50.dp),
+                    shape = RoundedCornerShape(25.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.2.dp, colors.primary.copy(alpha = 0.55f)),
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 8.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Switchable Search Engine Capsule
+                        Box {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = colors.primaryContainer,
+                                onClick = { engineMenuExpanded = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = activeEngine.name,
+                                        color = colors.onPrimaryContainer,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "切换搜索引擎",
+                                        tint = colors.onPrimaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = engineMenuExpanded,
+                                onDismissRequest = { engineMenuExpanded = false }
+                            ) {
+                                SearchEngine.BUILT_IN_SEARCH_ENGINES.forEach { engine ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = engine.name,
+                                                fontWeight = if (engine.id == activeEngine.id) {
+                                                    FontWeight.Bold
+                                                } else {
+                                                    FontWeight.Normal
+                                                }
+                                            )
+                                        },
+                                        onClick = {
+                                            engineMenuExpanded = false
+                                            onSelectEngine(engine.id)
+                                        }
+                                    )
+                                }
+                                if (hasCustomSearch) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = customSearchName.ifBlank { "自定义搜索" },
+                                                fontWeight = if (activeEngine.id == SettingsStore.CUSTOM_ENGINE_ID) {
+                                                    FontWeight.Bold
+                                                } else {
+                                                    FontWeight.Normal
+                                                }
+                                            )
+                                        },
+                                        onClick = {
+                                            engineMenuExpanded = false
+                                            onSelectEngine(SettingsStore.CUSTOM_ENGINE_ID)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        // Search Text Input
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (searchText.isEmpty()) {
+                                Text(
+                                    text = "使用 ${activeEngine.name} 搜索或输入网址...",
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchText,
+                                onValueChange = { searchText = it },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    color = colors.onSurface,
+                                    fontSize = 14.sp
+                                ),
+                                cursorBrush = SolidColor(colors.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        if (searchText.trim().isNotEmpty()) {
+                                            onSubmitSearchOrUrl(searchText)
+                                        }
+                                    }
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        // Submit Search Icon Button
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.primary,
+                            onClick = {
+                                if (searchText.trim().isNotEmpty()) {
+                                    onSubmitSearchOrUrl(searchText)
+                                }
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "搜索",
+                                    tint = colors.onPrimary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Quick Action Row: Open Local Video Pill
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = colors.surfaceVariant.copy(alpha = 0.75f),
+                        border = BorderStroke(0.9.dp, colors.primary.copy(alpha = 0.45f)),
+                        onClick = onOpenLocalVideo
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "打开本地视频",
+                                color = colors.onSurface,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    if (isIncognito) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = colors.primaryContainer.copy(alpha = 0.65f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VisibilityOff,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "无痕中",
+                                    color = colors.onPrimaryContainer,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // Big One-Tap Local Video Card
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(onClick = onOpenLocalVideo),
-                shape = RoundedCornerShape(16.dp),
-                color = CardSurface,
-                border = BorderStroke(
-                    width = 1.dp,
-                    brush = Brush.horizontalGradient(
-                        listOf(AccentBlue.copy(alpha = 0.65f), AccentCyan.copy(alpha = 0.45f))
-                    )
-                )
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        // Search History Chips (isolated to current space)
+        if (searchHistory.isNotEmpty()) {
+            item(key = "home_search_history") {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(AccentBlue.copy(alpha = 0.25f), AccentCyan.copy(alpha = 0.2f))
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FolderOpen,
-                            contentDescription = null,
-                            tint = AccentCyan,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "打开本地视频",
-                            color = TextPrimary,
-                            fontSize = 16.sp,
+                            text = "搜索记录",
+                            color = colors.onBackground,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = "一键选择本地 MP4 / MKV / WebM，直接进入原生逐帧拖放播放器",
-                            color = TextSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp
-                        )
+                        TextButton(
+                            onClick = onClearSearchHistory,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(text = "清空", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                        }
                     }
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = AccentBlue,
-                        modifier = Modifier.size(24.dp)
-                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        searchHistory.take(12).forEach { entry ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = colors.surfaceVariant.copy(alpha = 0.65f),
+                                border = BorderStroke(0.6.dp, colors.outline.copy(alpha = 0.45f)),
+                                onClick = { onSubmitSearchOrUrl(entry.query) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 11.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = entry.query,
+                                        color = colors.onSurface,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 180.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "删除搜索记录",
+                                        tint = colors.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable { onRemoveSearchHistory(entry) }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Quick URL Hint Banner
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onFocusUrlBar),
-                shape = RoundedCornerShape(12.dp),
-                color = BarSurface,
-                border = BorderStroke(0.8.dp, BorderSubtle)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = AccentBlue,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "点此输入视频网址或搜索词 — 播放视频时点右下角「▶ 原生接管」或网页全屏即可自动接管",
-                        color = TextSecondary,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
-                    )
-                }
-            }
-        }
-
-        // Bookmarks Section Header
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "常用书签",
-                    color = TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                TextButton(
-                    onClick = onAddBookmarkClick,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        tint = AccentBlue,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "添加书签",
-                        color = AccentBlue,
-                        fontSize = 13.sp
-                    )
-                }
-            }
-        }
-
-        if (bookmarks.isEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Surface(
+        // Pinned Bookmarks Preview (isolated to current space)
+        if (bookmarks.isNotEmpty()) {
+            item(key = "home_bookmarks_preview") {
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = CardSurface.copy(alpha = 0.65f),
-                    border = BorderStroke(0.8.dp, BorderSubtle)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "暂无书签。打开视频网站后点击顶部星标，或点击「添加书签」快速收藏。",
-                        color = TextMuted,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(16.dp)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "快捷收藏",
+                            color = colors.onBackground,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(
+                            onClick = onOpenAllBookmarks,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(text = "全部 (${bookmarks.size}) ›", color = colors.primary, fontSize = 12.sp)
+                        }
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        bookmarks.take(8).forEach { bm ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.surface,
+                                border = BorderStroke(0.7.dp, colors.outline.copy(alpha = 0.5f)),
+                                onClick = { onOpenBookmark(bm) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Star,
+                                        contentDescription = null,
+                                        tint = AccentGold,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = bm.title.ifBlank { VideoSniffer.extractHost(bm.url) ?: bm.url },
+                                        color = colors.onSurface,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 150.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        } else {
-            items(items = bookmarks, key = { it.url }) { bookmark ->
-                BookmarkCard(
-                    bookmark = bookmark,
-                    onClick = { onOpenBookmark(bookmark) },
-                    onDelete = { onRemoveBookmark(bookmark) }
-                )
-            }
         }
-    }
-}
 
-@Composable
-private fun BookmarkCard(
-    bookmark: Bookmark,
-    onClick: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val hostLabel = remember(bookmark.url) {
-        VideoSniffer.extractHost(bookmark.url) ?: bookmark.url
-    }
-    val badgeChar = remember(bookmark.title, hostLabel) {
-        val source = bookmark.title.trim().ifEmpty { hostLabel.removePrefix("www.") }
-        source.firstOrNull()?.uppercaseChar()?.toString() ?: "W"
-    }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(13.dp),
-        color = CardSurface,
-        border = BorderStroke(0.8.dp, BorderSubtle)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(AccentBlue.copy(alpha = 0.18f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = badgeChar,
-                    color = AccentCyan,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
+        // Recent Browsing History (isolated to current space)
+        if (history.isNotEmpty()) {
+            item(key = "home_history_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "最近浏览",
+                        color = colors.onBackground,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TextButton(
+                        onClick = onClearHistory,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(text = "清空", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                    }
+                }
             }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = bookmark.title.ifBlank { hostLabel },
-                    color = TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = hostLabel,
-                    color = TextMuted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier.size(28.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "删除书签",
-                    tint = TextMuted,
-                    modifier = Modifier.size(16.dp)
-                )
+            items(
+                items = history.take(8),
+                key = { "hist_${it.url}_${it.visitedAtMs}" }
+            ) { entry ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surface,
+                    border = BorderStroke(0.6.dp, colors.outline.copy(alpha = 0.45f)),
+                    onClick = { onOpenHistoryEntry(entry) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.title.ifBlank { entry.url },
+                                color = colors.onSurface,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = VideoSniffer.extractHost(entry.url) ?: entry.url,
+                                color = colors.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = { onRemoveHistoryEntry(entry) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "移除记录",
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -982,18 +1553,16 @@ private fun NativeTakeoverPill(
     modifier: Modifier = Modifier
 ) {
     val topStream = streams.firstOrNull() ?: return
+    val colors = MaterialTheme.colorScheme
 
     Box(modifier = modifier) {
         Surface(
             shape = RoundedCornerShape(26.dp),
-            color = PillBg,
-            border = BorderStroke(1.dp, PillBorder),
+            color = TakeoverPillBg,
+            border = BorderStroke(1.dp, TakeoverPillBorder),
             shadowElevation = 10.dp
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Main pill tap: immediately play top-ranked stream
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     modifier = Modifier
                         .clip(
@@ -1014,7 +1583,7 @@ private fun NativeTakeoverPill(
                 ) {
                     Text(
                         text = "▶ 原生接管",
-                        color = TextPrimary,
+                        color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -1023,13 +1592,13 @@ private fun NativeTakeoverPill(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(AccentBlue.copy(alpha = 0.3f))
+                                .background(Color(0x5538BDF8))
                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = streams.size.toString(),
-                                color = AccentCyan,
+                                color = Color(0xFF7DD3FC),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -1037,13 +1606,12 @@ private fun NativeTakeoverPill(
                     }
                 }
 
-                // Stream picker dropdown toggle (lets user skip pre-roll ads and pick main stream)
                 if (streams.size > 1) {
                     Box(
                         modifier = Modifier
                             .width(1.dp)
                             .height(22.dp)
-                            .background(PillBorder.copy(alpha = 0.5f))
+                            .background(TakeoverPillBorder.copy(alpha = 0.5f))
                     )
                     Box(
                         modifier = Modifier
@@ -1055,7 +1623,7 @@ private fun NativeTakeoverPill(
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = "选择视频流",
-                            tint = AccentCyan,
+                            tint = Color(0xFF7DD3FC),
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1068,15 +1636,15 @@ private fun NativeTakeoverPill(
             onDismissRequest = { onMenuExpandedChange(false) },
             modifier = Modifier
                 .widthIn(min = 240.dp, max = 320.dp)
-                .background(CardElevated)
+                .background(colors.surface)
         ) {
             streams.forEachIndexed { index, stream ->
                 val formatLabel = stream.mimeHint.ifBlank {
                     VideoSniffer.classifyVideoUrl(stream.url) ?: "video"
                 }.uppercase(Locale.US)
                 val badgeColor = when (formatLabel) {
-                    "HLS" -> AccentCyan
-                    "MP4" -> AccentBlue
+                    "HLS" -> Color(0xFF38BDF8)
+                    "MP4" -> Color(0xFF60A5FA)
                     else -> AccentGold
                 }
                 val fileLabel = remember(stream.url, stream.title, tabTitle) {
@@ -1109,7 +1677,7 @@ private fun NativeTakeoverPill(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = if (index == 0) "推荐 · $fileLabel" else "#${index + 1} · $fileLabel",
-                                    color = TextPrimary,
+                                    color = colors.onSurface,
                                     fontSize = 12.sp,
                                     fontWeight = if (index == 0) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
@@ -1117,7 +1685,7 @@ private fun NativeTakeoverPill(
                                 )
                                 Text(
                                     text = hostLabel,
-                                    color = TextMuted,
+                                    color = colors.onSurfaceVariant,
                                     fontSize = 10.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1132,252 +1700,29 @@ private fun NativeTakeoverPill(
     }
 }
 
-@Composable
-private fun MultiTabSheet(
-    tabs: List<BrowserTab>,
-    activeTabId: Long,
-    onSelectTab: (Long) -> Unit,
-    onCloseTab: (Long) -> Unit,
-    onNewTab: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        color = BarSurface,
-        border = BorderStroke(0.8.dp, BorderSubtle),
-        shadowElevation = 16.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "标签页 (${tabs.size})",
-                    color = TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Button(
-                        onClick = onNewTab,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AccentBlue,
-                            contentColor = Color.White
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.height(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(text = "新建标签页", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "关闭",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 320.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(items = tabs, key = { it.id }) { tab ->
-                    val isSelected = tab.id == activeTabId
-                    val hostText = if (tab.isHome) {
-                        "起始页 · 书签与本地视频"
-                    } else {
-                        VideoSniffer.extractHost(tab.url) ?: tab.url
-                    }
-                    val titleText = when {
-                        tab.isHome -> "新标签页"
-                        tab.title.isNotBlank() -> tab.title
-                        else -> hostText
-                    }
-
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectTab(tab.id) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) CardElevated else CardSurface,
-                        border = BorderStroke(
-                            width = if (isSelected) 1.2.dp else 0.8.dp,
-                            color = if (isSelected) AccentBlue else BorderSubtle
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = titleText,
-                                        color = TextPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    if (tab.sniffedVideos.isNotEmpty()) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(AccentBlue.copy(alpha = 0.22f))
-                                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                                        ) {
-                                            Text(
-                                                text = "${tab.sniffedVideos.size} 视频",
-                                                color = AccentCyan,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                        }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = hostText,
-                                    color = TextMuted,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = { onCloseTab(tab.id) },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "关闭标签页",
-                                    tint = TextSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AddBookmarkDialog(
-    initialTitle: String,
-    initialUrl: String,
-    onDismiss: () -> Unit,
-    onConfirm: (title: String, url: String) -> Unit
-) {
-    var title by remember { mutableStateOf(initialTitle) }
-    var url by remember { mutableStateOf(initialUrl) }
-
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedTextColor = TextPrimary,
-        unfocusedTextColor = TextPrimary,
-        focusedBorderColor = AccentBlue,
-        unfocusedBorderColor = BorderSubtle,
-        focusedLabelColor = AccentBlue,
-        unfocusedLabelColor = TextSecondary,
-        cursorColor = AccentBlue
-    )
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = CardSurface,
-        titleContentColor = TextPrimary,
-        textContentColor = TextSecondary,
-        title = { Text(text = "添加书签", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("名称") },
-                    singleLine = true,
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text("网址") },
-                    placeholder = { Text("例如 m.bilibili.com", color = TextMuted) },
-                    singleLine = true,
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(title, url) },
-                enabled = url.trim().isNotEmpty()
-            ) {
-                Text(text = "保存", color = if (url.trim().isNotEmpty()) AccentBlue else TextMuted)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(text = "取消", color = TextSecondary)
-            }
-        }
-    )
-}
-
 /**
- * In-memory tab model holding its own live [WebView] instance so switching tabs never reloads.
+ * Per-tab live WebView runtime entry kept inside the per-space LRU pool.
  */
-private class BrowserTab(
-    val id: Long
+private class LiveTabRuntime(
+    val tabId: String,
+    val webView: WebView
 ) {
-    var url by mutableStateOf("")
-    var title by mutableStateOf("")
     var isLoading by mutableStateOf(false)
     var progress by mutableIntStateOf(0)
     var sniffedVideos by mutableStateOf<List<SniffedVideo>>(emptyList())
-    var webView by mutableStateOf<WebView?>(null)
 
     @Volatile
     var lastPageUrl: String = ""
 
     @Volatile
     var lastPageTitle: String = ""
+}
 
-    val isHome: Boolean
-        get() = url.isBlank()
+private class SpaceWebViewPool {
+    val runtimes = LinkedHashMap<String, LiveTabRuntime>(16, 0.75f, true)
+    val savedStates = mutableMapOf<String, Bundle>()
+    var version by mutableIntStateOf(0)
+    var thumbnailTick by mutableIntStateOf(0)
 }
 
 private class ScrubSnifferBridge(
@@ -1392,17 +1737,16 @@ private class ScrubSnifferBridge(
 }
 
 /**
- * Activity-lifecycle-scoped browser tab session so tabs & WebView instances survive both
- * multi-tab switching and round-trips into PlayerScreen, while destroying cleanly on Activity destroy.
+ * Activity-lifecycle-scoped runtime registry managing isolated per-space LRU WebView pools.
  */
-private object BrowserSessionRegistry {
-    private val sessions = mutableMapOf<Int, BrowserSession>()
+private object BrowserRuntimeRegistry {
+    private val sessions = mutableMapOf<Int, BrowserRuntimeSession>()
 
-    fun getOrCreate(activity: ComponentActivity): BrowserSession {
+    fun getOrCreate(activity: ComponentActivity): BrowserRuntimeSession {
         val key = System.identityHashCode(activity)
         sessions[key]?.let { return it }
 
-        val session = BrowserSession(activity)
+        val session = BrowserRuntimeSession(activity)
         sessions[key] = session
 
         activity.lifecycle.addObserver(object : LifecycleEventObserver {
@@ -1420,88 +1764,134 @@ private object BrowserSessionRegistry {
     }
 }
 
-private class BrowserSession(
+private class BrowserRuntimeSession(
     private val context: Context
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var nextTabId = 1L
+    private val thumbExecutor = Executors.newSingleThreadExecutor()
+    private val pools = mapOf(
+        SpaceId.NORMAL to SpaceWebViewPool(),
+        SpaceId.HIDDEN to SpaceWebViewPool()
+    )
 
-    val tabs = mutableStateListOf<BrowserTab>()
-    var activeTabId by mutableLongStateOf(0L)
     var customFullscreenView by mutableStateOf<View?>(null)
     private var customFullscreenCallback: WebChromeClient.CustomViewCallback? = null
 
     var onPlayVideoCallback: ((SniffedVideo) -> Unit)? = null
+    var popupNewTabEnabledProvider: () -> Boolean = { true }
+    var isIncognitoForSpaceProvider: (SpaceId) -> Boolean = { false }
+    var webViewBgColorProvider: () -> Int = { android.graphics.Color.parseColor("#0D0E12") }
+    var onTabAddedDropHint: ((String) -> Unit)? = null
 
-    init {
-        val initial = BrowserTab(nextTabId++)
-        tabs.add(initial)
-        activeTabId = initial.id
+    private fun poolFor(space: SpaceId): SpaceWebViewPool = pools.getValue(space)
+
+    fun poolVersion(space: SpaceId): Int = poolFor(space).version
+
+    fun thumbnailTick(space: SpaceId): Int = poolFor(space).thumbnailTick
+
+    fun getLiveRuntime(space: SpaceId, tabId: String): LiveTabRuntime? {
+        return poolFor(space).runtimes[tabId]
     }
 
-    val activeTab: BrowserTab
-        get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
-
-    fun openNewBlankTab() {
-        activeTab.webView?.onPause()
-        val tab = BrowserTab(nextTabId++)
-        tabs.add(tab)
-        activeTabId = tab.id
+    fun sniffedCountsForSpace(space: SpaceId): Map<String, Int> {
+        val map = HashMap<String, Int>()
+        poolFor(space).runtimes.forEach { (id, rt) ->
+            if (rt.sniffedVideos.isNotEmpty()) {
+                map[id] = rt.sniffedVideos.size
+            }
+        }
+        return map
     }
 
-    fun openNewTabAndLoad(url: String) {
-        activeTab.webView?.onPause()
-        val tab = BrowserTab(nextTabId++)
-        tabs.add(tab)
-        activeTabId = tab.id
-        loadUrlInTab(tab, url)
+    fun ensureLiveRuntime(
+        space: SpaceId,
+        record: BrowserTabRecord,
+        repo: SpaceRepository
+    ): LiveTabRuntime? {
+        if (repo.spaceId != space || repo.tabs.value.none { it.id == record.id }) {
+            return null
+        }
+        val pool = poolFor(space)
+        pool.runtimes[record.id]?.let { existing ->
+            existing.webView.onResume()
+            return existing
+        }
+
+        val runtime = createLiveRuntimeForTab(
+            space = space,
+            tabId = record.id,
+            repo = repo,
+            initialUrl = record.url,
+            initialTitle = record.pageTitle
+        )
+        val restored = pool.savedStates.remove(record.id)?.let { bundle ->
+            runtime.webView.restoreState(bundle) != null
+        } ?: false
+
+        if (!restored && record.url.isNotBlank()) {
+            runtime.isLoading = true
+            runtime.progress = 10
+            runtime.webView.loadUrl(record.url)
+        }
+        evictIfNeeded(space, repo, protectedIds = setOfNotNull(record.id, record.isPopupChildOfTabId))
+        return runtime
     }
 
-    fun switchToTab(tabId: Long) {
-        if (tabId == activeTabId) return
-        val target = tabs.firstOrNull { it.id == tabId } ?: return
-        activeTab.webView?.onPause()
-        activeTabId = target.id
-        target.webView?.onResume()
+    fun loadUrlInTab(
+        space: SpaceId,
+        tabId: String,
+        url: String,
+        repo: SpaceRepository
+    ) {
+        if (repo.spaceId != space || repo.tabs.value.none { it.id == tabId }) {
+            return
+        }
+        val pool = poolFor(space)
+        val record = repo.tabs.value.firstOrNull { it.id == tabId }
+        val runtime = pool.runtimes[tabId] ?: createLiveRuntimeForTab(
+            space = space,
+            tabId = tabId,
+            repo = repo,
+            initialUrl = url,
+            initialTitle = record?.pageTitle.orEmpty()
+        )
+        pool.savedStates.remove(tabId)
+        runtime.lastPageUrl = url
+        runtime.sniffedVideos = emptyList()
+        runtime.isLoading = true
+        runtime.progress = 10
+        repo.updateTab(tabId) {
+            it.copy(url = url, lastAccessedMs = System.currentTimeMillis())
+        }
+        runtime.webView.onResume()
+        runtime.webView.loadUrl(url)
+        evictIfNeeded(space, repo, protectedIds = setOfNotNull(tabId, record?.isPopupChildOfTabId))
     }
 
-    fun closeTab(tabId: Long) {
-        val idx = tabs.indexOfFirst { it.id == tabId }
-        if (idx < 0) return
-        val removed = tabs.removeAt(idx)
-        destroyWebView(removed.webView)
-        removed.webView = null
-
-        if (tabs.isEmpty()) {
-            val replacement = BrowserTab(nextTabId++)
-            tabs.add(replacement)
-            activeTabId = replacement.id
-        } else if (activeTabId == tabId) {
-            val nextIdx = idx.coerceAtMost(tabs.lastIndex)
-            activeTabId = tabs[nextIdx].id
-            tabs[nextIdx].webView?.onResume()
+    fun navigateTabToHome(space: SpaceId, tabId: String, repo: SpaceRepository) {
+        closeTabRuntime(space, tabId)
+        repo.updateTab(tabId) {
+            it.copy(
+                url = "",
+                pageTitle = "",
+                thumbnailPath = null,
+                isPopupChildOfTabId = null,
+                lastAccessedMs = System.currentTimeMillis()
+            )
         }
     }
 
-    fun loadUrlInActiveTab(url: String) {
-        loadUrlInTab(activeTab, url)
+    fun pauseTab(space: SpaceId, tabId: String) {
+        poolFor(space).runtimes[tabId]?.webView?.onPause()
     }
 
-    fun navigateActiveTabToHome() {
-        val tab = activeTab
-        destroyWebView(tab.webView)
-        tab.webView = null
-        tab.url = ""
-        tab.title = ""
-        tab.lastPageUrl = ""
-        tab.lastPageTitle = ""
-        tab.isLoading = false
-        tab.progress = 0
-        tab.sniffedVideos = emptyList()
+    fun resumeTab(space: SpaceId, tabId: String) {
+        poolFor(space).runtimes[tabId]?.webView?.onResume()
     }
 
-    fun pauseActiveWebViewMedia() {
-        val wv = activeTab.webView ?: return
+    fun pauseActiveWebViewMedia(space: SpaceId, tabId: String?) {
+        if (tabId == null) return
+        val wv = poolFor(space).runtimes[tabId]?.webView ?: return
         wv.evaluateJavascript(
             "(function(){try{document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();}catch(e){}});}catch(e){}})();",
             null
@@ -1509,16 +1899,102 @@ private class BrowserSession(
         wv.onPause()
     }
 
-    fun resumeActiveWebView() {
-        activeTab.webView?.onResume()
+    fun closeTabRuntime(space: SpaceId, tabId: String) {
+        val pool = poolFor(space)
+        pool.savedStates.remove(tabId)
+        val removed = pool.runtimes.remove(tabId)
+        if (removed != null) {
+            destroyWebView(removed.webView)
+            pool.version++
+        }
+    }
+
+    fun updateMultipleWindowsSetting(enabled: Boolean) {
+        pools.values.forEach { pool ->
+            pool.runtimes.values.forEach { rt ->
+                rt.webView.settings.setSupportMultipleWindows(enabled)
+                rt.webView.settings.javaScriptCanOpenWindowsAutomatically = enabled
+            }
+        }
+    }
+
+    fun captureActiveThumbnail(space: SpaceId, repo: SpaceRepository) {
+        val activeId = repo.activeTabId.value ?: return
+        captureThumbnailNow(space, activeId, repo)
+    }
+
+    fun captureThumbnailNow(space: SpaceId, tabId: String, repo: SpaceRepository) {
+        val runtime = poolFor(space).runtimes[tabId] ?: return
+        val wv = runtime.webView
+        val url = runtime.lastPageUrl
+        if (url.isBlank() || url.equals("about:blank", ignoreCase = true)) return
+        if (wv.width <= 0 || wv.height <= 0) return
+
+        val targetWidth = THUMBNAIL_WIDTH_PX
+        val scale = targetWidth.toFloat() / wv.width.toFloat()
+        val targetHeight = (wv.height * scale).toInt().coerceIn(220, 420)
+
+        val bitmap = runCatching {
+            val bmp = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.RGB_565)
+            val canvas = Canvas(bmp)
+            canvas.drawColor(webViewBgColorProvider())
+            canvas.scale(scale, scale)
+            canvas.translate(-wv.scrollX.toFloat(), -wv.scrollY.toFloat())
+            wv.draw(canvas)
+            bmp
+        }.getOrNull() ?: return
+
+        thumbExecutor.execute {
+            try {
+                val out = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 70, out)
+                val bytes = out.toByteArray()
+                if (bytes.isNotEmpty()) {
+                    repo.saveThumbnailBytes(tabId, bytes)
+                    mainHandler.post {
+                        poolFor(space).thumbnailTick++
+                    }
+                }
+            } catch (_: Throwable) {
+                // Ignore transient thumbnail encode failures
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
+
+    fun clearCacheForSpace(space: SpaceId) {
+        poolFor(space).runtimes.values.forEach { rt ->
+            runCatching { rt.webView.clearCache(true) }
+        }
+        clearCookiesAndStorage()
+    }
+
+    fun clearCookiesAndStorage() {
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.removeAllCookies(null)
+            cm.flush()
+        }
+        runCatching {
+            WebStorage.getInstance().deleteAllData()
+        }
+    }
+
+    fun detachAndPauseSpace(space: SpaceId) {
+        exitCustomFullscreen()
+        poolFor(space).runtimes.values.forEach { rt ->
+            rt.webView.onPause()
+            (rt.webView.parent as? ViewGroup)?.removeView(rt.webView)
+        }
     }
 
     fun detachAndPauseAll() {
         exitCustomFullscreen()
-        tabs.forEach { tab ->
-            tab.webView?.let { wv ->
-                wv.onPause()
-                (wv.parent as? ViewGroup)?.removeView(wv)
+        pools.values.forEach { pool ->
+            pool.runtimes.values.forEach { rt ->
+                rt.webView.onPause()
+                (rt.webView.parent as? ViewGroup)?.removeView(rt.webView)
             }
         }
     }
@@ -1534,28 +2010,50 @@ private class BrowserSession(
 
     fun destroyAll() {
         exitCustomFullscreen()
-        tabs.forEach { tab ->
-            destroyWebView(tab.webView)
-            tab.webView = null
+        if (isIncognitoForSpaceProvider(SpaceId.NORMAL) || isIncognitoForSpaceProvider(SpaceId.HIDDEN)) {
+            clearCookiesAndStorage()
         }
-        tabs.clear()
+        pools.values.forEach { pool ->
+            pool.runtimes.values.forEach { rt -> destroyWebView(rt.webView) }
+            pool.runtimes.clear()
+            pool.savedStates.clear()
+            pool.version++
+        }
+        runCatching { thumbExecutor.shutdown() }
     }
 
-    private fun loadUrlInTab(tab: BrowserTab, url: String) {
-        val wv = tab.webView ?: createConfiguredWebView(tab).also { tab.webView = it }
-        tab.url = url
-        tab.lastPageUrl = url
-        tab.sniffedVideos = emptyList()
-        tab.isLoading = true
-        tab.progress = 10
-        wv.onResume()
-        wv.loadUrl(url)
+    private fun evictIfNeeded(
+        space: SpaceId,
+        repo: SpaceRepository,
+        protectedIds: Set<String>
+    ) {
+        val pool = poolFor(space)
+        while (pool.runtimes.size > MAX_LIVE_WEBVIEWS) {
+            val victimEntry = pool.runtimes.entries.firstOrNull { it.key !in protectedIds } ?: break
+            val victimId = victimEntry.key
+            val victimRuntime = victimEntry.value
+            captureThumbnailNow(space, victimId, repo)
+            val bundle = Bundle()
+            runCatching { victimRuntime.webView.saveState(bundle) }
+            if (!bundle.isEmpty) {
+                pool.savedStates[victimId] = bundle
+            }
+            pool.runtimes.remove(victimId)
+            destroyWebView(victimRuntime.webView)
+            pool.version++
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createConfiguredWebView(tab: BrowserTab): WebView {
+    private fun createLiveRuntimeForTab(
+        space: SpaceId,
+        tabId: String,
+        repo: SpaceRepository,
+        initialUrl: String,
+        initialTitle: String
+    ): LiveTabRuntime {
         val webView = WebView(context)
-        webView.setBackgroundColor(android.graphics.Color.parseColor("#0D0E12"))
+        webView.setBackgroundColor(webViewBgColorProvider())
 
         val settings = webView.settings
         settings.javaScriptEnabled = true
@@ -1565,8 +2063,9 @@ private class BrowserSession(
         settings.loadWithOverviewMode = true
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
-        settings.setSupportMultipleWindows(false)
-        settings.javaScriptCanOpenWindowsAutomatically = false
+        val allowPopups = popupNewTabEnabledProvider()
+        settings.setSupportMultipleWindows(allowPopups)
+        settings.javaScriptCanOpenWindowsAutomatically = allowPopups
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
 
         val cleanUserAgent = settings.userAgentString
@@ -1578,6 +2077,11 @@ private class BrowserSession(
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(webView, true)
 
+        val runtime = LiveTabRuntime(tabId = tabId, webView = webView).apply {
+            lastPageUrl = initialUrl
+            lastPageTitle = initialTitle
+        }
+
         webView.addJavascriptInterface(
             ScrubSnifferBridge { foundUrl, foundTitle ->
                 val mimeHint = VideoSniffer.classifyVideoUrl(foundUrl)
@@ -1586,17 +2090,17 @@ private class BrowserSession(
                 val headers = buildStreamHeaders(
                     streamUrl = foundUrl,
                     requestHeaders = emptyMap(),
-                    pageUrl = tab.lastPageUrl,
+                    pageUrl = runtime.lastPageUrl,
                     userAgent = cleanUserAgent
                 )
                 val video = SniffedVideo(
                     url = foundUrl,
-                    title = foundTitle.ifBlank { tab.lastPageTitle },
+                    title = foundTitle.ifBlank { runtime.lastPageTitle },
                     mimeHint = mimeHint,
                     headers = headers
                 )
                 mainHandler.post {
-                    tab.sniffedVideos = VideoSniffer.mergeStreams(tab.sniffedVideos, video)
+                    runtime.sniffedVideos = VideoSniffer.mergeStreams(runtime.sniffedVideos, video)
                 }
             },
             "ScrubSniffer"
@@ -1608,8 +2112,12 @@ private class BrowserSession(
                 request: WebResourceRequest?
             ): Boolean {
                 val targetUrl = request?.url?.toString().orEmpty()
-                val currentHost = VideoSniffer.extractHost(tab.lastPageUrl)
-                return VideoSniffer.isBlockedPopupOrHijack(targetUrl, currentHost)
+                val currentHost = VideoSniffer.extractHost(runtime.lastPageUrl)
+                return VideoSniffer.isBlockedPopupOrHijack(
+                    url = targetUrl,
+                    currentHost = currentHost,
+                    allowHttpPopups = popupNewTabEnabledProvider()
+                )
             }
 
             override fun shouldInterceptRequest(
@@ -1623,17 +2131,17 @@ private class BrowserSession(
                         val headers = buildStreamHeaders(
                             streamUrl = reqUrl,
                             requestHeaders = request?.requestHeaders.orEmpty(),
-                            pageUrl = tab.lastPageUrl,
+                            pageUrl = runtime.lastPageUrl,
                             userAgent = cleanUserAgent
                         )
                         val video = SniffedVideo(
                             url = reqUrl,
-                            title = tab.lastPageTitle,
+                            title = runtime.lastPageTitle,
                             mimeHint = mimeHint,
                             headers = headers
                         )
                         mainHandler.post {
-                            tab.sniffedVideos = VideoSniffer.mergeStreams(tab.sniffedVideos, video)
+                            runtime.sniffedVideos = VideoSniffer.mergeStreams(runtime.sniffedVideos, video)
                         }
                     }
                 }
@@ -1641,33 +2149,54 @@ private class BrowserSession(
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                tab.isLoading = true
-                tab.progress = 15
+                runtime.isLoading = true
+                runtime.progress = 15
                 if (!url.isNullOrBlank() && !url.equals("about:blank", ignoreCase = true)) {
-                    val prevBase = tab.lastPageUrl.substringBefore('#')
+                    val prevBase = runtime.lastPageUrl.substringBefore('#')
                     val nextBase = url.substringBefore('#')
                     if (prevBase != nextBase) {
-                        tab.sniffedVideos = emptyList()
+                        runtime.sniffedVideos = emptyList()
                     }
-                    tab.url = url
-                    tab.lastPageUrl = url
+                    runtime.lastPageUrl = url
+                    repo.updateTab(tabId) {
+                        it.copy(url = url, lastAccessedMs = System.currentTimeMillis())
+                    }
                 }
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 if (!url.isNullOrBlank() && !url.equals("about:blank", ignoreCase = true)) {
-                    tab.url = url
-                    tab.lastPageUrl = url
+                    runtime.lastPageUrl = url
+                    repo.updateTab(tabId) { it.copy(url = url) }
                     view?.evaluateJavascript(VideoSniffer.VIDEO_HOOK_JS, null)
                 }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
-                tab.isLoading = false
-                tab.progress = 100
+                runtime.isLoading = false
+                runtime.progress = 100
+                if (repo.spaceId != space || repo.tabs.value.none { it.id == tabId }) {
+                    return
+                }
                 if (!url.isNullOrBlank() && !url.equals("about:blank", ignoreCase = true)) {
-                    tab.url = url
-                    tab.lastPageUrl = url
+                    runtime.lastPageUrl = url
+                    val pageTitle = view?.title?.trim().orEmpty().ifBlank { runtime.lastPageTitle }
+                    if (pageTitle.isNotBlank()) {
+                        runtime.lastPageTitle = pageTitle
+                    }
+                    repo.updateTab(tabId) {
+                        it.copy(
+                            url = url,
+                            pageTitle = pageTitle.ifBlank { it.pageTitle },
+                            lastAccessedMs = System.currentTimeMillis()
+                        )
+                    }
+                    if (!isIncognitoForSpaceProvider(space)) {
+                        repo.recordVisit(url, pageTitle.ifBlank { url })
+                    }
+                    mainHandler.postDelayed({
+                        captureThumbnailNow(space, tabId, repo)
+                    }, 450L)
                 }
                 view?.evaluateJavascript(VideoSniffer.VIDEO_HOOK_JS, null)
             }
@@ -1675,33 +2204,74 @@ private class BrowserSession(
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                tab.progress = newProgress
+                runtime.progress = newProgress
                 if (newProgress >= 100) {
-                    tab.isLoading = false
+                    runtime.isLoading = false
                 }
             }
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
                 if (!title.isNullOrBlank()) {
-                    tab.title = title
-                    tab.lastPageTitle = title
-                    if (tab.sniffedVideos.any { it.title.isBlank() }) {
-                        tab.sniffedVideos = tab.sniffedVideos.map { stream ->
+                    runtime.lastPageTitle = title
+                    repo.updateTab(tabId) { it.copy(pageTitle = title) }
+                    if (runtime.sniffedVideos.any { it.title.isBlank() }) {
+                        runtime.sniffedVideos = runtime.sniffedVideos.map { stream ->
                             if (stream.title.isBlank()) stream.copy(title = title) else stream
                         }
                     }
                 }
             }
 
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                if (!popupNewTabEnabledProvider()) return false
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+
+                captureThumbnailNow(space, tabId, repo)
+                val parentRecord = repo.tabs.value.firstOrNull { it.id == tabId }
+                val childRecord = repo.createTab(
+                    url = "",
+                    groupId = parentRecord?.groupId,
+                    popupParentTabId = tabId,
+                    select = true
+                )
+                val childRuntime = createLiveRuntimeForTab(
+                    space = space,
+                    tabId = childRecord.id,
+                    repo = repo,
+                    initialUrl = "",
+                    initialTitle = ""
+                )
+                // Keep parent tab untouched & alive in LRU pool while child popup loads!
+                evictIfNeeded(space, repo, protectedIds = setOf(tabId, childRecord.id))
+
+                transport.webView = childRuntime.webView
+                resultMsg.sendToTarget()
+                onTabAddedDropHint?.invoke("跳转页")
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView?) {
+                val currentRecord = repo.tabs.value.firstOrNull { it.id == tabId }
+                if (currentRecord?.isPopupChildOfTabId != null) {
+                    closeTabRuntime(space, tabId)
+                    repo.closeTab(tabId)
+                }
+            }
+
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                val topStream = tab.sniffedVideos.firstOrNull()
+                val topStream = runtime.sniffedVideos.firstOrNull()
                 if (topStream != null) {
-                    // Automatic native player takeover when tapping webpage fullscreen
                     runCatching { callback?.onCustomViewHidden() }
-                    onPlayVideoCallback?.invoke(topStream.withFallbackTitle(tab.title))
+                    val fallbackTitle = repo.tabs.value.firstOrNull { it.id == tabId }?.displayTitle
+                        ?: runtime.lastPageTitle
+                    onPlayVideoCallback?.invoke(topStream.withFallbackTitle(fallbackTitle))
                     return
                 }
-                // Fallback to normal web fullscreen cleanly when no sniffed stream exists
                 if (customFullscreenView != null) {
                     runCatching { callback?.onCustomViewHidden() }
                     return
@@ -1715,7 +2285,10 @@ private class BrowserSession(
             }
         }
 
-        return webView
+        val pool = poolFor(space)
+        pool.runtimes[tabId] = runtime
+        pool.version++
+        return runtime
     }
 
     private fun buildStreamHeaders(
@@ -1745,8 +2318,7 @@ private class BrowserSession(
         if (!cookie.isNullOrBlank()) put("Cookie", cookie)
     }
 
-    private fun destroyWebView(webView: WebView?) {
-        if (webView == null) return
+    private fun destroyWebView(webView: WebView) {
         runCatching {
             webView.stopLoading()
             webView.onPause()
@@ -1756,6 +2328,11 @@ private class BrowserSession(
             webView.destroy()
         }
     }
+
+    private companion object {
+        const val MAX_LIVE_WEBVIEWS = 6
+        const val THUMBNAIL_WIDTH_PX = 420
+    }
 }
 
 private fun Map<String, String>.headerIgnoreCase(name: String): String? {
@@ -1764,9 +2341,9 @@ private fun Map<String, String>.headerIgnoreCase(name: String): String? {
 }
 
 private fun SniffedVideo.withFallbackTitle(pageTitle: String): SniffedVideo {
-    return if (title.isNotBlank()) this else copy(title = pageTitle.ifBlank {
-        VideoSniffer.extractHost(url) ?: "在线视频"
-    })
+    return if (title.isNotBlank()) this else copy(
+        title = pageTitle.ifBlank { VideoSniffer.extractHost(url) ?: "在线视频" }
+    )
 }
 
 private fun formatStreamLabel(stream: SniffedVideo, tabTitle: String): String {
