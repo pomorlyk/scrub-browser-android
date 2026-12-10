@@ -269,4 +269,9 @@ class SpaceIsolationTest {
         val fallback = SettingsStore.resolveActiveSearchEngine(AppSettings(searchEngineId = "unknown_id"))
         assertEquals("bing", fallback.id)
     }
+
+    @Test
+    fun defaultAppSettingsDisablesBarTapToSeek() {
+        assertFalse(AppSettings().barTapToSeek)
+    }
 }

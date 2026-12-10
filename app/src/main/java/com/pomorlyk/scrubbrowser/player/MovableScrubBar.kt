@@ -72,6 +72,7 @@ import com.pomorlyk.scrubbrowser.data.BarPosition
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -194,11 +195,14 @@ fun MovableScrubBar(
     val latestBarWidthDp by rememberUpdatedState(if (isCollapsed) 128f else configuredWidthDp)
     val latestScale by rememberUpdatedState(scale)
     val latestViewportWidthDp by rememberUpdatedState(viewportWidthDp)
+    val latestPositionMs by rememberUpdatedState(positionMs)
     val latestDurationMs by rememberUpdatedState(durationMs)
+    val latestBarTapToSeek by rememberUpdatedState(settings.barTapToSeek)
     val latestOnSkipForward by rememberUpdatedState(onSkipForward10s)
     val latestOnDirectStart by rememberUpdatedState(onDirectScrubStart)
     val latestOnDirectMove by rememberUpdatedState(onDirectScrubMove)
     val latestOnDirectEnd by rememberUpdatedState(onDirectScrubEnd)
+    val trackDragSlopPx = with(density) { ScrubMath.BAR_DRAG_SLOP_DP.dp.toPx() }
 
     var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
@@ -506,37 +510,94 @@ fun MovableScrubBar(
                             .fillMaxWidth()
                             .height((22f * scale).dp)
                             .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
-                            .pointerInput(Unit) {
+                            .pointerInput(trackDragSlopPx) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     val dur = latestDurationMs
                                     if (dur <= 0L) return@awaitEachGesture
                                     down.consume()
                                     wakeBar()
-                                    isTrackScrubbing = true
 
-                                    fun xToMs(x: Float): Long {
-                                        val frac = (x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
-                                        return (frac * dur.toDouble()).roundToLong()
-                                    }
+                                    if (latestBarTapToSeek) {
+                                        // Direct tap-to-jump + drag mode
+                                        isTrackScrubbing = true
 
-                                    latestOnDirectStart(xToMs(down.position.x))
-                                    try {
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val change = event.changes.firstOrNull { it.id == down.id }
-                                                ?: event.changes.firstOrNull()
-                                                ?: break
-                                            if (!change.pressed) {
-                                                change.consume()
-                                                break
-                                            }
-                                            change.consume()
-                                            latestOnDirectMove(xToMs(change.position.x))
+                                        fun xToMs(x: Float): Long {
+                                            val frac = (x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
+                                            return (frac * dur.toDouble()).roundToLong()
                                         }
-                                    } finally {
-                                        isTrackScrubbing = false
-                                        latestOnDirectEnd()
+
+                                        latestOnDirectStart(xToMs(down.position.x))
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                    ?: event.changes.firstOrNull()
+                                                    ?: break
+                                                if (!change.pressed) {
+                                                    change.consume()
+                                                    break
+                                                }
+                                                change.consume()
+                                                latestOnDirectMove(xToMs(change.position.x))
+                                            }
+                                        } finally {
+                                            isTrackScrubbing = false
+                                            latestOnDirectEnd()
+                                        }
+                                    } else {
+                                        // Apple AVPlayer-style relative drag-only mode (DEFAULT):
+                                        // Touching down or tapping anywhere NEVER jumps time;
+                                        // dragging horizontally > 6dp grabs current position and slides relatively.
+                                        val downX = down.position.x
+                                        var dragStarted = false
+                                        var dragAnchorX = downX
+                                        var scrubStartPositionMs = latestPositionMs.coerceIn(0L, dur)
+
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                    ?: event.changes.firstOrNull()
+                                                    ?: break
+                                                if (!change.pressed) {
+                                                    change.consume()
+                                                    break
+                                                }
+                                                change.consume()
+
+                                                if (!dragStarted) {
+                                                    val rawDx = change.position.x - downX
+                                                    if (abs(rawDx) > trackDragSlopPx) {
+                                                        dragStarted = true
+                                                        isTrackScrubbing = true
+                                                        dragAnchorX = downX + if (rawDx > 0f) trackDragSlopPx else -trackDragSlopPx
+                                                        scrubStartPositionMs = latestPositionMs.coerceIn(0L, dur)
+                                                        latestOnDirectStart(scrubStartPositionMs)
+                                                        val initialRelativeMs = ScrubMath.computeRelativeBarTargetMs(
+                                                            startPositionMs = scrubStartPositionMs,
+                                                            dxPx = change.position.x - dragAnchorX,
+                                                            trackWidthPx = trackWidthPx.toFloat(),
+                                                            durationMs = dur
+                                                        )
+                                                        latestOnDirectMove(initialRelativeMs)
+                                                    }
+                                                } else {
+                                                    val relativeMs = ScrubMath.computeRelativeBarTargetMs(
+                                                        startPositionMs = scrubStartPositionMs,
+                                                        dxPx = change.position.x - dragAnchorX,
+                                                        trackWidthPx = trackWidthPx.toFloat(),
+                                                        durationMs = dur
+                                                    )
+                                                    latestOnDirectMove(relativeMs)
+                                                }
+                                            }
+                                        } finally {
+                                            if (dragStarted) {
+                                                isTrackScrubbing = false
+                                                latestOnDirectEnd()
+                                            }
+                                        }
                                     }
                                 }
                             },

@@ -875,8 +875,13 @@ fun PlayerScreen(
                 }
             },
             onDirectScrubStart = { targetMs ->
-                scrubController.beginScrub()
-                scrubController.updateScrub(targetMs, isBarDirectDrag = true)
+                if (latestSettings.barTapToSeek) {
+                    scrubController.beginScrub()
+                    scrubController.updateScrub(targetMs, isBarDirectDrag = true)
+                } else {
+                    // Apple-style relative drag starts from currentPositionMs without jumping
+                    scrubController.beginScrub(targetMs)
+                }
             },
             onDirectScrubMove = { targetMs ->
                 scrubController.updateScrub(targetMs, isBarDirectDrag = true)
@@ -1016,6 +1021,16 @@ private fun PlayerSettingsDialog(
                     checked = settings.gestureEnabled,
                     onCheckedChange = { enabled ->
                         onUpdateSettings { it.copy(gestureEnabled = enabled) }
+                    }
+                )
+
+                // 1b. 进度条允许点击跳转 (默认关闭：苹果式仅相对拖动，点后方不误跳)
+                SettingToggleRow(
+                    title = "进度条允许点击跳转",
+                    subtitle = "关闭时像苹果播放器一样只能相对拖动，点后方不误跳",
+                    checked = settings.barTapToSeek,
+                    onCheckedChange = { enabled ->
+                        onUpdateSettings { it.copy(barTapToSeek = enabled) }
                     }
                 )
 

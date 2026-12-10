@@ -419,4 +419,66 @@ class HardwareScrubMathTest {
         assertEquals(0L, coarseFirst16.first())
         assertEquals(durationMs - 1L, coarseFirst16.last())
     }
+
+    // -------------------------------------------------------------------------
+    // ScrubMath.computeRelativeBarTargetMs — v2.1.0 Apple-style relative scrub bar
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun computeRelativeBarTargetMs_zeroDragNeverJumpsFromStartPosition() {
+        val durationMs = 600_000L // 10 min
+        assertEquals(
+            120_000L,
+            ScrubMath.computeRelativeBarTargetMs(
+                startPositionMs = 120_000L,
+                dxPx = 0f,
+                trackWidthPx = 400f,
+                durationMs = durationMs
+            )
+        )
+        assertEquals(
+            120_000L,
+            ScrubMath.computeRelativeBarTargetMs(
+                startPositionMs = 120_000L,
+                dxPx = Float.NaN,
+                trackWidthPx = 400f,
+                durationMs = durationMs
+            )
+        )
+        assertEquals(
+            0L,
+            ScrubMath.computeRelativeBarTargetMs(
+                startPositionMs = 120_000L,
+                dxPx = 100f,
+                trackWidthPx = 400f,
+                durationMs = 0L
+            )
+        )
+    }
+
+    @Test
+    fun computeRelativeBarTargetMs_proportionalDeltaAndClampedBounds() {
+        val durationMs = 1_000_000L
+        val trackWidthPx = 500f
+
+        // Dragging +100px on 500px track (+20%) from 300s -> 500s
+        assertEquals(
+            500_000L,
+            ScrubMath.computeRelativeBarTargetMs(300_000L, 100f, trackWidthPx, durationMs)
+        )
+        // Dragging -125px (-25%) from 300s -> 50s
+        assertEquals(
+            50_000L,
+            ScrubMath.computeRelativeBarTargetMs(300_000L, -125f, trackWidthPx, durationMs)
+        )
+        // Clamps cleanly at 0 and durationMs
+        assertEquals(
+            durationMs,
+            ScrubMath.computeRelativeBarTargetMs(800_000L, 250f, trackWidthPx, durationMs)
+        )
+        assertEquals(
+            0L,
+            ScrubMath.computeRelativeBarTargetMs(100_000L, -200f, trackWidthPx, durationMs)
+        )
+    }
 }

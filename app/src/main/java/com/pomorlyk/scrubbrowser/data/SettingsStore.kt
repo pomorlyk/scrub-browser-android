@@ -179,7 +179,8 @@ class SettingsStore(context: Context) {
                     KEY_HIDDEN_AUTO_LOCK,
                     defaults.hiddenAutoLockOnBackground
                 ),
-                popupNewTabEnabled = prefs.getBoolean(KEY_POPUP_NEW_TAB, defaults.popupNewTabEnabled)
+                popupNewTabEnabled = prefs.getBoolean(KEY_POPUP_NEW_TAB, defaults.popupNewTabEnabled),
+                barTapToSeek = prefs.getBoolean(KEY_BAR_TAP_TO_SEEK, defaults.barTapToSeek)
             )
         )
     }
@@ -209,6 +210,7 @@ class SettingsStore(context: Context) {
             .putString(KEY_HIDDEN_PIN, s.hiddenPin)
             .putBoolean(KEY_HIDDEN_AUTO_LOCK, s.hiddenAutoLockOnBackground)
             .putBoolean(KEY_POPUP_NEW_TAB, s.popupNewTabEnabled)
+            .putBoolean(KEY_BAR_TAP_TO_SEEK, s.barTapToSeek)
             .apply()
     }
 
@@ -238,6 +240,7 @@ class SettingsStore(context: Context) {
         private const val KEY_HIDDEN_PIN = "hidden_pin"
         private const val KEY_HIDDEN_AUTO_LOCK = "hidden_auto_lock_on_background"
         private const val KEY_POPUP_NEW_TAB = "popup_new_tab_enabled"
+        private const val KEY_BAR_TAP_TO_SEEK = "bar_tap_to_seek"
         private const val KEY_LEGACY_BOOKMARKS_JSON = "bookmarks_json"
 
         const val CUSTOM_ENGINE_ID = "custom"

@@ -44,7 +44,7 @@ import com.pomorlyk.scrubbrowser.player.PlayerScreen
 import java.lang.ref.WeakReference
 
 private val ScrubDarkColorScheme = darkColorScheme(
-    primary = Color(0xFF38BDF8),
+    primary = Color(0xFF4CC9F0),
     onPrimary = Color(0xFF002433),
     primaryContainer = Color(0xFF0C4A6E),
     onPrimaryContainer = Color(0xFFE0F2FE),
@@ -75,6 +75,38 @@ private val ScrubLightColorScheme = lightColorScheme(
     outline = Color(0xFFCBD5E1)
 )
 
+private val ScrubHiddenDarkColorScheme = darkColorScheme(
+    primary = Color(0xFFA855F7),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF4C1D95),
+    onPrimaryContainer = Color(0xFFF3E8FF),
+    secondary = Color(0xFFC084FC),
+    onSecondary = Color(0xFF2E1065),
+    background = Color(0xFF110D1A),
+    onBackground = Color(0xFFF5F3FF),
+    surface = Color(0xFF1A1426),
+    onSurface = Color(0xFFF5F3FF),
+    surfaceVariant = Color(0xFF251D36),
+    onSurfaceVariant = Color(0xFFC4B5FD),
+    outline = Color(0xFF3B2D59)
+)
+
+private val ScrubHiddenLightColorScheme = lightColorScheme(
+    primary = Color(0xFFA855F7),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFF3E8FF),
+    onPrimaryContainer = Color(0xFF581C87),
+    secondary = Color(0xFFC084FC),
+    onSecondary = Color(0xFF2E1065),
+    background = Color(0xFFF6F2FF),
+    onBackground = Color(0xFF1E1033),
+    surface = Color(0xFFEFE8FF),
+    onSurface = Color(0xFF1E1033),
+    surfaceVariant = Color(0xFFE4D8FF),
+    onSurfaceVariant = Color(0xFF5B4580),
+    outline = Color(0xFFD0BEF2)
+)
+
 class MainActivity : ComponentActivity() {
 
     private lateinit var settingsStore: SettingsStore
@@ -95,13 +127,19 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val appSettings by settingsStore.settings.collectAsState()
+            val activeSpace by settingsStore.activeSpace.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val useDarkTheme = when (appSettings.themeMode) {
                 ThemeMode.DARK -> true
                 ThemeMode.LIGHT -> false
                 ThemeMode.SYSTEM -> systemDark
             }
-            val colorScheme = if (useDarkTheme) ScrubDarkColorScheme else ScrubLightColorScheme
+            val colorScheme = when {
+                activeSpace == SpaceId.HIDDEN && useDarkTheme -> ScrubHiddenDarkColorScheme
+                activeSpace == SpaceId.HIDDEN && !useDarkTheme -> ScrubHiddenLightColorScheme
+                useDarkTheme -> ScrubDarkColorScheme
+                else -> ScrubLightColorScheme
+            }
             val isPlayingNative = activeVideo != null
 
             LaunchedEffect(useDarkTheme, isPlayingNative) {

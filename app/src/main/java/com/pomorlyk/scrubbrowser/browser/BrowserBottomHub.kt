@@ -77,6 +77,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -124,6 +125,11 @@ private val GROUP_ACCENT_COLORS = listOf(
     0xFFFB7185L
 )
 
+private val HubPrivacyViolet = Color(0xFFA855F7)
+private val HubPrivacyVioletLight = Color(0xFFC084FC)
+private val HubPrivacyDarkSurface = Color(0xFF151022)
+private val HubPrivacyLightSurface = Color(0xFFF2EAFF)
+
 /**
  * Always-present sleek bottom 2-column navigation bar:
  * Left: 「标签组」[tabCount]  |  Center: quick `+` new tab  |  Right: 「收藏」[bookmarkCount]
@@ -135,6 +141,7 @@ fun BrowserBottomNavBar(
     activeHubSection: HubSection?,
     groupsBounceScale: Float,
     bookmarksBounceScale: Float,
+    isHiddenSpace: Boolean = false,
     onGroupsTabClick: () -> Unit,
     onBookmarksTabClick: () -> Unit,
     onQuickNewTabClick: () -> Unit,
@@ -143,14 +150,32 @@ fun BrowserBottomNavBar(
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
+    val isDark = colors.background.luminance() < 0.5f
+    val barBg = if (isHiddenSpace) {
+        if (isDark) HubPrivacyDarkSurface else HubPrivacyLightSurface
+    } else {
+        colors.surface
+    }
+    val dividerColor = if (isHiddenSpace) {
+        HubPrivacyViolet.copy(alpha = 0.5f)
+    } else {
+        colors.outline.copy(alpha = 0.55f)
+    }
+    val addBg = if (isHiddenSpace) HubPrivacyViolet.copy(alpha = 0.22f) else colors.primaryContainer
+    val addBorder = if (isHiddenSpace) HubPrivacyViolet else colors.primary.copy(alpha = 0.45f)
+    val addIconTint = if (isHiddenSpace) {
+        if (isDark) HubPrivacyVioletLight else HubPrivacyViolet
+    } else {
+        colors.onPrimaryContainer
+    }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = colors.surface,
+        color = barBg,
         shadowElevation = 8.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(thickness = 0.7.dp, color = colors.outline.copy(alpha = 0.55f))
+            HorizontalDivider(thickness = 0.8.dp, color = dividerColor)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -166,6 +191,7 @@ fun BrowserBottomNavBar(
                     count = tabCount,
                     icon = Icons.Rounded.Tab,
                     selected = activeHubSection == HubSection.GROUPS,
+                    isHiddenSpace = isHiddenSpace,
                     bounceScale = groupsBounceScale,
                     onClick = onGroupsTabClick,
                     onPositioned = onGroupsTargetPositioned,
@@ -176,15 +202,15 @@ fun BrowserBottomNavBar(
                 Surface(
                     onClick = onQuickNewTabClick,
                     shape = RoundedCornerShape(14.dp),
-                    color = colors.primaryContainer,
-                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
+                    color = addBg,
+                    border = BorderStroke(1.dp, addBorder),
                     modifier = Modifier.size(width = 44.dp, height = 36.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = "新建标签页",
-                            tint = colors.onPrimaryContainer,
+                            tint = addIconTint,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -196,6 +222,7 @@ fun BrowserBottomNavBar(
                     count = bookmarkCount,
                     icon = Icons.Rounded.Bookmarks,
                     selected = activeHubSection == HubSection.BOOKMARKS,
+                    isHiddenSpace = isHiddenSpace,
                     bounceScale = bookmarksBounceScale,
                     onClick = onBookmarksTabClick,
                     onPositioned = onBookmarksTargetPositioned,
@@ -212,20 +239,37 @@ private fun BottomNavTabItem(
     count: Int,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,
+    isHiddenSpace: Boolean,
     bounceScale: Float,
     onClick: () -> Unit,
     onPositioned: (Offset) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
-    val contentColor = if (selected) colors.primary else colors.onSurfaceVariant
+    val isDark = colors.background.luminance() < 0.5f
+    val accent = if (isHiddenSpace) {
+        if (isDark) HubPrivacyVioletLight else HubPrivacyViolet
+    } else {
+        colors.primary
+    }
+    val contentColor = if (selected) accent else colors.onSurfaceVariant
+    val badgeBg = when {
+        selected -> if (isHiddenSpace) HubPrivacyViolet else colors.primary
+        isHiddenSpace -> HubPrivacyViolet.copy(alpha = 0.22f)
+        else -> colors.surfaceVariant
+    }
+    val badgeText = when {
+        selected -> Color.White
+        isHiddenSpace -> if (isDark) HubPrivacyVioletLight else HubPrivacyViolet
+        else -> colors.onSurfaceVariant
+    }
 
     Row(
         modifier = modifier
             .height(42.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(
-                if (selected) colors.primary.copy(alpha = 0.14f) else Color.Transparent
+                if (selected) accent.copy(alpha = 0.16f) else Color.Transparent
             )
             .clickable(onClick = onClick)
             .onGloballyPositioned { coords ->
@@ -253,15 +297,13 @@ private fun BottomNavTabItem(
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .background(
-                    if (selected) colors.primary else colors.surfaceVariant
-                )
+                .background(badgeBg)
                 .padding(horizontal = 6.dp, vertical = 1.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = if (count > 99) "99+" else count.toString(),
-                color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
+                color = badgeText,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )

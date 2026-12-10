@@ -124,7 +124,7 @@ fun BrowserSettingsDialog(
         if (isHiddenSpace) {
             onSpaceSwitched(SpaceId.NORMAL)
             onDismiss()
-        } else if (settings.hiddenPin.isNotEmpty()) {
+        } else if (settings.hiddenPin.isNotBlank()) {
             pinModalMode = PinModalMode.VERIFY_ENTER_HIDDEN
         } else {
             onSpaceSwitched(SpaceId.HIDDEN)
@@ -352,7 +352,19 @@ fun BrowserSettingsDialog(
                             )
                         }
 
-                        // Section 2: Appearance Theme
+                        // Section 2: Player Scrub Bar Settings
+                        SettingsSectionCard(title = "播放器进度条") {
+                            SettingsSwitchRow(
+                                title = "进度条允许点击直接跳转",
+                                subtitle = "关闭时像苹果一样只能相对拖动，触碰后方不误跳（默认关闭）",
+                                checked = settings.barTapToSeek,
+                                onCheckedChange = { enabled ->
+                                    settingsStore.updateSettings { it.copy(barTapToSeek = enabled) }
+                                }
+                            )
+                        }
+
+                        // Section 3: Appearance Theme
                         SettingsSectionCard(title = "外观主题") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -607,7 +619,7 @@ fun BrowserSettingsDialog(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "关于内核 · v2.0.0",
+                                        text = "关于内核 · v2.1.0",
                                         color = colors.onSurface,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium

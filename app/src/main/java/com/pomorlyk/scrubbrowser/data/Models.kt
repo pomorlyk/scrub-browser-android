@@ -121,5 +121,6 @@ data class AppSettings(
     val customSearchTemplate: String = "",
     val hiddenPin: String = "",
     val hiddenAutoLockOnBackground: Boolean = true,
-    val popupNewTabEnabled: Boolean = true
+    val popupNewTabEnabled: Boolean = true,
+    val barTapToSeek: Boolean = false
 )

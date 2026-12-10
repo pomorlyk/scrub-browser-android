@@ -40,6 +40,7 @@ object ScrubMath {
     const val ULTRA_FAST_SCRUB_VELOCITY_MS_PER_SEC = 45_000f
     const val FAST_SCRUB_GRID_MS = 2_000L
     const val ULTRA_FAST_SCRUB_GRID_MS = 4_000L
+    const val BAR_DRAG_SLOP_DP = 6f
     private const val EDGE_MARGIN_DP = 8f
 
     /**
@@ -110,6 +111,27 @@ object ScrubMath {
         }
         val quantized = ((clamped.toDouble() / gridMs.toDouble()).roundToLong() * gridMs)
         return quantized.coerceIn(0L, durationMs)
+    }
+
+    /**
+     * Computes the Apple AVPlayer-style relative target position when dragging horizontally
+     * along a progress track of width [trackWidthPx] starting from [startPositionMs].
+     * Zero displacement (`dxPx == 0f`) always returns the exact clamped [startPositionMs]
+     * (never jumps to the touch point).
+     */
+    fun computeRelativeBarTargetMs(
+        startPositionMs: Long,
+        dxPx: Float,
+        trackWidthPx: Float,
+        durationMs: Long
+    ): Long {
+        if (durationMs <= 0L) return 0L
+        val safeStart = startPositionMs.coerceIn(0L, durationMs)
+        if (!dxPx.isFinite() || !trackWidthPx.isFinite() || trackWidthPx <= 0f || dxPx == 0f) {
+            return safeStart
+        }
+        val deltaMs = ((dxPx.toDouble() / trackWidthPx.toDouble()) * durationMs.toDouble()).roundToLong()
+        return (safeStart + deltaMs).coerceIn(0L, durationMs)
     }
 
     /**

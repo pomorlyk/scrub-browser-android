@@ -107,8 +107,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -144,6 +146,10 @@ private val TakeoverPillBg = Color(0xE8162033)
 private val TakeoverPillBorder = Color(0x7060A5FA)
 private val PopupBannerBg = Color(0xFFF59E0B)
 private val PopupBannerText = Color(0xFF1A1100)
+private val PrivacyViolet = Color(0xFFA855F7)
+private val PrivacyVioletLight = Color(0xFFC084FC)
+private val PrivacyDarkTint = Color(0xFF151022)
+private val PrivacyLightTint = Color(0xFFF2EAFF)
 
 private val HTTP_URL_EXTRACT_REGEX =
     Regex("https?://[^\\s<>\"'\\u4e00-\\u9fff]+", RegexOption.IGNORE_CASE)
@@ -487,6 +493,7 @@ fun BrowserScreen(
                 },
                 isBookmarked = isBookmarked,
                 isIncognito = isCurrentIncognito,
+                isHiddenSpace = activeSpace == SpaceId.HIDDEN,
                 onBookmarkToggle = {
                     if (currentUrl.isBlank()) {
                         openHubSection = HubSection.BOOKMARKS
@@ -603,6 +610,7 @@ fun BrowserScreen(
                         customSearchName = appSettings.customSearchName,
                         hasCustomSearch = appSettings.customSearchTemplate.isNotBlank(),
                         isIncognito = isCurrentIncognito,
+                        isHiddenSpace = activeSpace == SpaceId.HIDDEN,
                         searchHistory = searchHistory,
                         history = history,
                         bookmarks = bookmarks,
@@ -773,6 +781,7 @@ fun BrowserScreen(
                 activeHubSection = openHubSection,
                 groupsBounceScale = groupsBounce.value,
                 bookmarksBounceScale = bookmarksBounce.value,
+                isHiddenSpace = activeSpace == SpaceId.HIDDEN,
                 onGroupsTabClick = {
                     focusManager.clearFocus()
                     keyboardController?.hide()
@@ -900,6 +909,7 @@ private fun BrowserTopBar(
     onReloadOrStopClick: () -> Unit,
     isBookmarked: Boolean,
     isIncognito: Boolean,
+    isHiddenSpace: Boolean,
     onBookmarkToggle: () -> Unit,
     onLocalVideoClick: () -> Unit,
     onSettingsClick: () -> Unit,
@@ -907,11 +917,18 @@ private fun BrowserTopBar(
     onUrlBarPositioned: (Offset) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val isDark = colors.background.luminance() < 0.5f
+    val topBarBg = if (isHiddenSpace) {
+        if (isDark) PrivacyDarkTint else PrivacyLightTint
+    } else {
+        colors.surface
+    }
+    val barAccent = if (isHiddenSpace) PrivacyViolet else colors.primary
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.surface)
+            .background(topBarBg)
             .statusBarsPadding()
             .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -945,6 +962,23 @@ private fun BrowserTopBar(
             )
         }
 
+        // Compact Privacy Space Badge (visible at a glance while browsing any webpage)
+        if (isHiddenSpace) {
+            Surface(
+                shape = RoundedCornerShape(7.dp),
+                color = PrivacyViolet,
+                modifier = Modifier.padding(end = 2.dp)
+            ) {
+                Text(
+                    text = "隐私",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
+        }
+
         // Compact URL Input Field
         Surface(
             modifier = Modifier
@@ -957,7 +991,11 @@ private fun BrowserTopBar(
             color = colors.surfaceVariant.copy(alpha = 0.72f),
             border = BorderStroke(
                 width = 1.dp,
-                color = if (isUrlFocused) colors.primary else colors.outline.copy(alpha = 0.55f)
+                color = when {
+                    isUrlFocused -> barAccent
+                    isHiddenSpace -> PrivacyViolet.copy(alpha = 0.5f)
+                    else -> colors.outline.copy(alpha = 0.55f)
+                }
             )
         ) {
             Row(
@@ -973,7 +1011,7 @@ private fun BrowserTopBar(
                         else -> Icons.Rounded.Public
                     },
                     contentDescription = null,
-                    tint = if (isUrlFocused || isIncognito) colors.primary else colors.onSurfaceVariant,
+                    tint = if (isUrlFocused || isIncognito || isHiddenSpace) barAccent else colors.onSurfaceVariant,
                     modifier = Modifier.size(15.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
@@ -983,7 +1021,11 @@ private fun BrowserTopBar(
                 ) {
                     if (urlInput.isEmpty()) {
                         Text(
-                            text = if (isIncognito) "无痕浏览 · 输入网址或搜索..." else "输入网址或搜索...",
+                            text = when {
+                                isHiddenSpace -> "隐私空间 · 输入网址或搜索..."
+                                isIncognito -> "无痕浏览 · 输入网址或搜索..."
+                                else -> "输入网址或搜索..."
+                            },
                             color = colors.onSurfaceVariant,
                             fontSize = 12.sp,
                             maxLines = 1,
@@ -998,7 +1040,7 @@ private fun BrowserTopBar(
                             color = colors.onSurface,
                             fontSize = 12.5.sp
                         ),
-                        cursorBrush = SolidColor(colors.primary),
+                        cursorBrush = SolidColor(barAccent),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Uri,
                             imeAction = ImeAction.Go
@@ -1077,6 +1119,7 @@ private fun HomeSearchDashboard(
     customSearchName: String,
     hasCustomSearch: Boolean,
     isIncognito: Boolean,
+    isHiddenSpace: Boolean,
     searchHistory: List<SearchHistoryEntry>,
     history: List<HistoryEntry>,
     bookmarks: List<Bookmark>,
@@ -1092,13 +1135,31 @@ private fun HomeSearchDashboard(
     onOpenLocalVideo: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val isDark = colors.background.luminance() < 0.5f
+    val accent = if (isHiddenSpace) PrivacyViolet else colors.primary
+    val accentDisplay = if (isHiddenSpace && isDark) PrivacyVioletLight else accent
+    val homeBgModifier = if (isHiddenSpace) {
+        val baseTint = if (isDark) PrivacyDarkTint else PrivacyLightTint
+        Modifier.background(
+            Brush.verticalGradient(
+                listOf(
+                    PrivacyViolet.copy(alpha = if (isDark) 0.18f else 0.14f),
+                    baseTint,
+                    colors.background
+                )
+            )
+        )
+    } else {
+        Modifier.background(colors.background)
+    }
+
     var searchText by remember { mutableStateOf("") }
     var engineMenuExpanded by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.background),
+            .then(homeBgModifier),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 22.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
@@ -1111,18 +1172,35 @@ private fun HomeSearchDashboard(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Scrub Browser",
-                    color = colors.onBackground,
-                    fontSize = 26.sp,
+                    text = if (isHiddenSpace) "Scrub Browser · 隐私空间" else "Scrub Browser",
+                    color = if (isHiddenSpace) accentDisplay else colors.onBackground,
+                    fontSize = if (isHiddenSpace) 24.sp else 26.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.5).sp
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = if (isIncognito) "无痕浏览已开启 · 不保留搜索与浏览痕迹" else "极简搜索 · 视频嗅探与硬件精准拖放",
-                    color = colors.onSurfaceVariant,
-                    fontSize = 12.sp
-                )
+                if (isHiddenSpace) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = PrivacyViolet.copy(alpha = if (isDark) 0.2f else 0.13f),
+                        border = BorderStroke(1.dp, PrivacyViolet.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = "🔒 隐私独立模式 · 记录与收藏与主空间完全隔离",
+                            color = if (isDark) PrivacyVioletLight else PrivacyViolet,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (isIncognito) "无痕浏览已开启 · 不保留搜索与浏览痕迹" else "极简搜索 · 视频嗅探与硬件精准拖放",
+                        color = colors.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                }
                 Spacer(modifier = Modifier.height(18.dp))
 
                 // Centered Search Bar with inline Switchable Engine Capsule
@@ -1133,7 +1211,10 @@ private fun HomeSearchDashboard(
                         .height(50.dp),
                     shape = RoundedCornerShape(25.dp),
                     color = colors.surface,
-                    border = BorderStroke(1.2.dp, colors.primary.copy(alpha = 0.55f)),
+                    border = BorderStroke(
+                        width = if (isHiddenSpace) 1.5.dp else 1.2.dp,
+                        color = if (isHiddenSpace) PrivacyViolet else colors.primary.copy(alpha = 0.55f)
+                    ),
                     shadowElevation = 4.dp
                 ) {
                     Row(
@@ -1146,7 +1227,16 @@ private fun HomeSearchDashboard(
                         Box {
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
-                                color = colors.primaryContainer,
+                                color = if (isHiddenSpace) {
+                                    PrivacyViolet.copy(alpha = if (isDark) 0.25f else 0.16f)
+                                } else {
+                                    colors.primaryContainer
+                                },
+                                border = if (isHiddenSpace) {
+                                    BorderStroke(0.8.dp, PrivacyViolet.copy(alpha = 0.6f))
+                                } else {
+                                    null
+                                },
                                 onClick = { engineMenuExpanded = true }
                             ) {
                                 Row(
@@ -1155,7 +1245,7 @@ private fun HomeSearchDashboard(
                                 ) {
                                     Text(
                                         text = activeEngine.name,
-                                        color = colors.onPrimaryContainer,
+                                        color = if (isHiddenSpace) accentDisplay else colors.onPrimaryContainer,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1
@@ -1163,7 +1253,7 @@ private fun HomeSearchDashboard(
                                     Icon(
                                         imageVector = Icons.Rounded.KeyboardArrowDown,
                                         contentDescription = "切换搜索引擎",
-                                        tint = colors.onPrimaryContainer,
+                                        tint = if (isHiddenSpace) accentDisplay else colors.onPrimaryContainer,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -1221,7 +1311,11 @@ private fun HomeSearchDashboard(
                         ) {
                             if (searchText.isEmpty()) {
                                 Text(
-                                    text = "使用 ${activeEngine.name} 搜索或输入网址...",
+                                    text = if (isHiddenSpace) {
+                                        "隐私搜索（仅保存在隐私空间）..."
+                                    } else {
+                                        "使用 ${activeEngine.name} 搜索或输入网址..."
+                                    },
                                     color = colors.onSurfaceVariant,
                                     fontSize = 14.sp,
                                     maxLines = 1,
@@ -1236,7 +1330,7 @@ private fun HomeSearchDashboard(
                                     color = colors.onSurface,
                                     fontSize = 14.sp
                                 ),
-                                cursorBrush = SolidColor(colors.primary),
+                                cursorBrush = SolidColor(accent),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(
                                     onSearch = {
@@ -1252,7 +1346,7 @@ private fun HomeSearchDashboard(
                         // Submit Search Icon Button
                         Surface(
                             shape = CircleShape,
-                            color = colors.primary,
+                            color = accent,
                             onClick = {
                                 if (searchText.trim().isNotEmpty()) {
                                     onSubmitSearchOrUrl(searchText)
@@ -1264,7 +1358,7 @@ private fun HomeSearchDashboard(
                                 Icon(
                                     imageVector = Icons.Rounded.Search,
                                     contentDescription = "搜索",
-                                    tint = colors.onPrimary,
+                                    tint = if (isHiddenSpace) Color.White else colors.onPrimary,
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
